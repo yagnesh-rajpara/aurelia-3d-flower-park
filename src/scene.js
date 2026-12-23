@@ -20,6 +20,7 @@ import {
   createContactShadowTexture,
 } from './textures.js';
 import { createFlowerSpeciesLibrary, attachWindShader } from './flowerGeometries.js';
+import { attachRimLight } from './rimLight.js';
 import { attachBacklitGlow } from './translucency.js';
 import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
 import { attachTiledCausticFloor, attachLagoonBedCaustics, attachShallowClarity } from './caustics.js';
@@ -174,6 +175,8 @@ const LIGHTING_MOODS = {
     ground: 0x89b37c,
     sunColor: 0xfff7e6,
     sunIntensity: 2.35,
+    rimColor: 0x9fd4ff,
+    rimIntensity: 0.55,
     sunPos: [65, 84, 48],
     hemiSky: 0xd4edff,
     hemiGround: 0x4b7038,
@@ -196,6 +199,8 @@ const LIGHTING_MOODS = {
     ground: 0x7c8f58,
     sunColor: 0xffcb78,
     sunIntensity: 2.85,
+    rimColor: 0xffc35c,
+    rimIntensity: 0.6,
     sunPos: [96, 32, 50],
     hemiSky: 0xffdfba,
     hemiGround: 0x4c5d2e,
@@ -218,6 +223,8 @@ const LIGHTING_MOODS = {
     ground: 0x5c534e,
     sunColor: 0xff9062,
     sunIntensity: 2.3,
+    rimColor: 0xff8f7a,
+    rimIntensity: 0.45,
     sunPos: [-98, 22, -38],
     hemiSky: 0xffb3a7,
     hemiGround: 0x3f4030,
@@ -240,6 +247,8 @@ const LIGHTING_MOODS = {
     ground: 0x1a2621,
     sunColor: 0x9abaff,
     sunIntensity: 0.82,
+    rimColor: 0x7f9dff,
+    rimIntensity: 0.22,
     sunPos: [-60, 58, 65],
     hemiSky: 0x4a6fa5,
     hemiGround: 0x1b2b1e,
@@ -349,6 +358,11 @@ export class FloraParkScene {
     this.sunUniforms = {
       uSunDirection: { value: new THREE.Vector3(...LIGHTING_MOODS.golden.sunPos).normalize() },
       uSunRadiance: { value: new THREE.Color(LIGHTING_MOODS.golden.sunColor) },
+    };
+
+    this.rimUniforms = {
+      uRimColor: { value: new THREE.Color(0x000000) },
+      uRimTint: { value: new THREE.Color(0xffffff) },
     };
 
     // Camera animation state
@@ -1030,6 +1044,7 @@ export class FloraParkScene {
       metalness: 0.88,
       envMapIntensity: 1.35,
     });
+    attachRimLight(brassMat, this.rimUniforms, 1.2);
     const poolFloorMat = attachTiledCausticFloor(
       new THREE.MeshStandardMaterial({ color: 0x2a8c99, roughness: 0.65, metalness: 0.08 }),
       this.windUniforms.uTime
@@ -1953,6 +1968,10 @@ export class FloraParkScene {
       roughness: 0.88,
     });
 
+    // Gate marble only; these materials are not used elsewhere
+    attachRimLight(marbleMat, this.rimUniforms, 1.2);
+    attachRimLight(trimMat, this.rimUniforms, 1.2);
+
     // High-detail 512px alpha-cutout botanical ivy leaf cluster material
     const ivyTex = createIvyLeafClusterTexture();
     const ivyMat = new THREE.MeshStandardMaterial({
@@ -2507,6 +2526,7 @@ export class FloraParkScene {
       );
 
       attachBacklitGlow(petalMat, this.sunUniforms, PETAL_GLOW[id]);
+      attachRimLight(petalMat, this.rimUniforms, 0.45);
 
       const centerMat = attachWindShader(
         new THREE.MeshStandardMaterial({
@@ -2528,6 +2548,9 @@ export class FloraParkScene {
         this.windUniforms,
         spec.wind
       );
+
+      // The lotus "stem" mesh is its floating lily pad
+      if (id === 'lotus') attachRimLight(stemMat, this.rimUniforms, 0.4);
 
       const cells = new Map();
       list.forEach((flower, speciesIndex) => {
@@ -2892,6 +2915,8 @@ export class FloraParkScene {
     this.sunLight.position.set(...mood.sunPos);
     this.sunUniforms.uSunDirection.value.set(...mood.sunPos).normalize();
     this.sunUniforms.uSunRadiance.value.setHex(mood.sunColor).multiplyScalar(mood.sunIntensity);
+    this.rimUniforms.uRimColor.value.setHex(mood.rimColor).multiplyScalar(mood.rimIntensity);
+    this.rimUniforms.uRimTint.value.setHex(mood.rimColor);
 
     this.hemiLight.color.setHex(mood.hemiSky);
     this.hemiLight.groundColor.setHex(mood.hemiGround);
