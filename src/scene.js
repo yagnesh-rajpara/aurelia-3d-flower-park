@@ -188,7 +188,7 @@ const LIGHTING_MOODS = {
     hemiIntensity: 1.12,
     fogColor: 0xd6ecfa,
     fogDensity: 0.0036,
-    exposure: 1.08,
+    exposure: 0.96,
     lanternGlow: 0.12,
     lanternLight: 0.0,
     lensGlow: 0,
@@ -217,7 +217,7 @@ const LIGHTING_MOODS = {
     hemiIntensity: 0.96,
     fogColor: 0xf4d2ae,
     fogDensity: 0.0042,
-    exposure: 1.12,
+    exposure: 1.02,
     lanternGlow: 0.75,
     lanternLight: 1.0,
     lensGlow: 0.5,
@@ -246,8 +246,8 @@ const LIGHTING_MOODS = {
     hemiIntensity: 0.82,
     fogColor: 0xe49f96,
     fogDensity: 0.0046,
-    exposure: 1.08,
-    lanternGlow: 1.8,
+    exposure: 0.94,
+    lanternGlow: 1.5,
     lanternLight: 2.8,
     lensGlow: 1.6,
     glintStrength: 0.8,
@@ -275,8 +275,8 @@ const LIGHTING_MOODS = {
     hemiIntensity: 0.58,
     fogColor: 0x192542,
     fogDensity: 0.0054,
-    exposure: 1.08,
-    lanternGlow: 3.4,
+    exposure: 1.02,
+    lanternGlow: 2.6,
     lanternLight: 6.0,
     lensGlow: 3.0,
     glintStrength: 1.6,
@@ -586,6 +586,17 @@ export class FloraParkScene {
         uniform vec3 uSunColor;
         uniform float uLinearOutput;
         varying vec3 vWorldPos;
+
+        // The sky skips tone mapping, so ease values above the knee toward a ceiling instead of
+        // letting the sun and its halo clip. Darker sky colors are left unchanged.
+        // The ceiling stays just under white so the disc keeps its tint.
+        vec3 shoulder(vec3 c) {
+          const float KNEE = 0.75;
+          const float RANGE = 0.975 - KNEE;
+          vec3 over = max(c - KNEE, 0.0);
+          return min(c, vec3(KNEE)) + RANGE * (1.0 - exp(-over / (1.0 - KNEE)));
+        }
+
         void main() {
           vec3 dir = normalize(vWorldPos);
           float h = clamp(dir.y, 0.0, 1.0);
@@ -593,7 +604,7 @@ export class FloraParkScene {
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
           float halo = pow(sunDot, 10.0) * 0.36;
           float disc = smoothstep(0.9968, 0.9993, sunDot) * 1.45;
-          col += uSunColor * (halo + disc);
+          col = shoulder(col + uSunColor * (halo + disc));
           // These are display colors; reflections are stored as linear light
           col = mix(col, pow(col, vec3(2.2)), uLinearOutput);
           gl_FragColor = vec4(col, 1.0);
@@ -3359,11 +3370,14 @@ export class FloraParkScene {
     this._fogColor.copy(fog.color);
     fog.color.convertSRGBToLinear();
     this.skyUniforms.uLinearOutput.value = 1;
+    // Screen blending needs colors up to 1; mirror images can exceed that
+    this.lampHalos.setScreenBlend(false);
 
     this.reflections.forEach((r) => r.update(this.renderer, this.scene, this.camera));
 
     fog.color.copy(this._fogColor);
     this.skyUniforms.uLinearOutput.value = 0;
+    this.lampHalos.setScreenBlend(true);
     this.renderer.render(this.scene, this.camera);
     this.bloom.render(this.camera);
   }
