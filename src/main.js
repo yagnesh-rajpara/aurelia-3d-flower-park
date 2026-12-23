@@ -54,6 +54,7 @@ const VIEWPOINTS = [
 let parkScene = null;
 let currentMode = 'orbit';
 let currentViewIdx = 0;
+let focusedSpecies = null; // set while the camera is on a species bed
 let hudHidden = false;
 let isJogging = false;
 
@@ -68,6 +69,12 @@ function hapticTap(ms = 12) {
 }
 
 function updateCarouselUI() {
+  if (focusedSpecies) {
+    presetCurrentName.textContent = focusedSpecies.name;
+    presetCurrentIndex.textContent = 'Flower bed';
+    presetCurrentBtn.title = focusedSpecies.zone;
+    return;
+  }
   const vp = VIEWPOINTS[currentViewIdx] || VIEWPOINTS[0];
   presetCurrentName.textContent = vp.label;
   presetCurrentIndex.textContent = `${currentViewIdx + 1} / ${VIEWPOINTS.length}`;
@@ -78,12 +85,14 @@ function setActivePresetById(id) {
   if (!id) return;
   const idx = VIEWPOINTS.findIndex((v) => v.id === id);
   if (idx !== -1) {
+    focusedSpecies = null;
     currentViewIdx = idx;
     updateCarouselUI();
   }
 }
 
 function goToViewpointIndex(idx, { animate = true } = {}) {
+  focusedSpecies = null;
   currentViewIdx = (idx + VIEWPOINTS.length) % VIEWPOINTS.length;
   const vp = VIEWPOINTS[currentViewIdx];
   updateCarouselUI();
@@ -247,18 +256,33 @@ function setupVirtualJoystick() {
 updateCarouselUI();
 setupVirtualJoystick();
 
+// Replaces the loading spinner when the park cannot be built
+function showLoadError(err) {
+  console.error(err);
+  loadFailed = true;
+  loadingOverlay.classList.remove('is-hidden');
+  loadingOverlay.classList.add('has-failed');
+  loadingOverlay.querySelector('.loading-subtitle').textContent =
+    'Sorry, this browser or device could not start the 3D park. Try reloading, or use a recent browser with hardware acceleration turned on.';
+}
+
 // Initialize the 3D scene
-parkScene = new FloraParkScene(sceneContainer, {
+let loadFailed = false;
+const sceneCallbacks = {
   onReady: ({ totalFlowers, species }) => {
     flowerTotalEl.textContent = `${formatNumber(totalFlowers)} Flowers`;
     renderSpeciesList(species);
     requestAnimationFrame(() => {
       setTimeout(() => {
-        loadingOverlay.classList.add('is-hidden');
+        if (!loadFailed) loadingOverlay.classList.add('is-hidden');
       }, 280);
     });
   },
-  onStateChange: ({ cinematic, mode, activePreset: nextPreset }) => {
+  onStateChange: ({ cinematic, mode, activePreset: nextPreset, species }) => {
+    if (species) {
+      focusedSpecies = species;
+      updateCarouselUI();
+    }
     if (typeof mode === 'string') setModeUI(mode);
     if (nextPreset !== undefined && nextPreset !== null) setActivePresetById(nextPreset);
     if (cinematic) {
@@ -275,12 +299,21 @@ parkScene = new FloraParkScene(sceneContainer, {
       btn.classList.toggle('active', btn.dataset.mood === moodKey);
     });
   },
-});
+};
+
+try {
+  parkScene = new FloraParkScene(sceneContainer, sceneCallbacks);
+} catch (err) {
+  showLoadError(err);
+}
 
 // Wire Orbit carousel arrows & center label
 presetPrevBtn.addEventListener('click', () => goToViewpointIndex(currentViewIdx - 1));
 presetNextBtn.addEventListener('click', () => goToViewpointIndex(currentViewIdx + 1));
-presetCurrentBtn.addEventListener('click', () => goToViewpointIndex(currentViewIdx));
+presetCurrentBtn.addEventListener('click', () => {
+  if (focusedSpecies) parkScene.focusSpecies(focusedSpecies.id);
+  else goToViewpointIndex(currentViewIdx);
+});
 
 // Wire Orbit / Walk mode selector
 modeOrbitBtn.addEventListener('click', () => {
@@ -360,6 +393,7 @@ hudRestoreBtn.addEventListener('click', () => toggleHud(false));
 
 // Keyboard shortcuts
 window.addEventListener('keydown', (e) => {
+  if (!parkScene) return;
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
   if (flowerGallery.isOpen) return;
 

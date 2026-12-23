@@ -32,6 +32,7 @@ import { attachBacklitGlow } from './translucency.js';
 import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
 import { attachTiledCausticFloor, attachLagoonBedCaustics, attachShallowClarity } from './caustics.js';
 import { batchStaticScenery } from './staticBatching.js';
+import { WalkCollision } from './walkCollision.js';
 import {
   PARK_METRICS,
   LAGOON_ARCS,
@@ -323,9 +324,9 @@ const LAGOON_BED_HEIGHT = 0.018;
 const POOL_WATER_HEIGHT = 0.72;
 
 export const QUALITY_PRESETS = {
-  ultra: { label: 'Ultra', dprCap: 2.0, reflectionScale: 0.75, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
-  balanced: { label: 'Balanced', dprCap: 1.5, reflectionScale: 0.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
-  smooth: { label: 'Smooth', dprCap: 1.0, reflectionScale: 0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
+  ultra: { label: 'Ultra', heroRadius: 20, heroCount: 1600, dprCap: 2.0, reflectionScale: 0.75, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
+  balanced: { label: 'Balanced', heroRadius: 14, heroCount: 900, dprCap: 1.5, reflectionScale: 0.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
+  smooth: { label: 'Smooth', heroRadius: 8, heroCount: 300, dprCap: 1.0, reflectionScale: 0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
 };
 
 export class FloraParkScene {
@@ -411,6 +412,8 @@ export class FloraParkScene {
     this.walkVel = new THREE.Vector3();
     this.joystickMove = { x: 0, y: 0 };
     this.walkJogging = false;
+    this.walkEyeHeight = 1.85;
+    this.collision = new WalkCollision();
     this.lookPointerId = null;
     this.isDraggingLook = false;
     this.lastPointer = { x: 0, y: 0 };
@@ -428,6 +431,8 @@ export class FloraParkScene {
     this.waterMeshes = [];
     this.waterTex = null;
     this.reflections = [];
+    this._frame = 0;
+    this._lastView = new THREE.Matrix4();
     this.fountainJets = [];
     this.fountainMist = null;
     this.fountainJetTex = null;
@@ -510,10 +515,38 @@ export class FloraParkScene {
     // Compile every shader now, so walking up to a hero flower never stalls a frame
     this.renderer.compile(this.scene, this.camera);
     this.heroFlowers.warmUp(() => this.renderer.render(this.scene, this.camera));
+    this._warmUpPasses();
 
     this._bindEvents();
     this._animate = this._animate.bind(this);
     this.rafId = requestAnimationFrame(this._animate);
+  }
+
+  /**
+   * The mirror and bloom passes build their own shaders the first time water comes
+   * into view, which froze the fly-in for a moment. Do that behind the loading screen.
+   */
+  _warmUpPasses() {
+    const position = this.camera.position.clone();
+    const quaternion = this.camera.quaternion.clone();
+    this.fireflies.points.visible = true;
+    // With culling off, each pass meets every material, not only those in these views
+    const culled = [];
+    this.scene.traverse((object) => {
+      if (!object.frustumCulled) return;
+      object.frustumCulled = false;
+      culled.push(object);
+    });
+    for (const id of ['plaza', 'lotus', 'aerial']) {
+      const view = CAMERA_PRESETS.find((p) => p.id === id);
+      this.camera.position.set(...view.pos);
+      this.camera.lookAt(...view.target);
+      this._renderFrame(true);
+    }
+    for (const object of culled) object.frustumCulled = true;
+    this.fireflies.points.visible = false;
+    this.camera.position.copy(position);
+    this.camera.quaternion.copy(quaternion);
   }
 
   _updateEnvMap(mood) {
@@ -910,6 +943,17 @@ export class FloraParkScene {
       });
 
       this.scene.add(bridge);
+
+      // The deck runs along the bridge's local x axis; the handrails block its sides
+      const ax = Math.cos(bridge.rotation.y);
+      const az = -Math.sin(bridge.rotation.y);
+      const { x, z } = bridge.position;
+      this.collision.addDeck({ x, z, ax, az, length: span, width: 2.5, height: (t) => Math.cos(t * Math.PI) * 1.45 + 0.25 });
+      for (let t = -0.4; t <= 0.4001; t += 0.04) {
+        [-1.3, 1.3].forEach((side) => {
+          this.collision.addCircle(x + ax * t * span - az * side, z + az * t * span + ax * side, 0.1);
+        });
+      }
     });
 
     // Both lagoons lie at the same level, so they share one mirror image
@@ -1760,6 +1804,7 @@ export class FloraParkScene {
         hedge.castShadow = true;
         hedge.receiveShadow = true;
         this.scene.add(hedge);
+        this.collision.addArc(r, startAngle, arcLen, 0.36);
 
         // Baked contact AO strip darkening the soil mulch directly beneath each hedge arc
         const aoGeo = new THREE.RingGeometry(r - 0.62, r + 0.62, 28, 1, startAngle, arcLen);
@@ -1845,6 +1890,7 @@ export class FloraParkScene {
     urnCoords.forEach(([x, z], idx) => {
       const g = new THREE.Group();
       g.position.set(x, 0, z);
+      this.collision.addCircle(x, z, 0.65);
 
       // Stepped classical square pedestal base + cap molding
       const baseFoot = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.14, 1.06), trimMat);
@@ -2058,6 +2104,9 @@ export class FloraParkScene {
       const group = new THREE.Group();
       group.position.set(x, 0, z);
       group.rotation.y = rot;
+      [-2.8, 2.8].forEach((px) => {
+        this.collision.addCircle(x + Math.cos(rot) * px, z - Math.sin(rot) * px, 0.52);
+      });
 
       // Left & Right Classical White Marble Columns with Plinth & Capital
       [-2.8, 2.8].forEach((px, sideIdx) => {
@@ -2306,6 +2355,14 @@ export class FloraParkScene {
       const bench = new THREE.Group();
       bench.position.set(Math.cos(a) * 9.5, 0, Math.sin(a) * 9.5);
       bench.rotation.y = -a - Math.PI / 2;
+      // Three circles along the seat
+      [-0.7, 0, 0.7].forEach((offset) => {
+        this.collision.addCircle(
+          bench.position.x + Math.cos(bench.rotation.y) * offset,
+          bench.position.z - Math.sin(bench.rotation.y) * offset,
+          0.42
+        );
+      });
 
       // Baked contact AO anchoring the bench seat & cast-iron leg frame onto the marble plaza
       this._addContactAO(bench, { shape: 'rect', y: 0.054, z: -0.02, sx: 2.65, sz: 1.08, opacity: 0.48 });
@@ -2368,7 +2425,8 @@ export class FloraParkScene {
     this.lanternBulbMats.push(bulbMat);
 
     const rings = [
-      { r: 10.6, count: 8, lightEvery: 2 },
+      // Avenue skipping leaves only odd-numbered inner posts, so every one gets a light
+      { r: 10.6, count: 8, lightEvery: 1 },
       { r: 27.9, count: 16, lightEvery: 4 },
     ];
 
@@ -2383,6 +2441,7 @@ export class FloraParkScene {
         post.position.set(x, 1.55, z);
         post.castShadow = true;
         this.scene.add(post);
+        this.collision.addCircle(x, z, 0.14);
 
         const cap = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.22, 6), ironMat);
         cap.position.set(x, 3.46, z);
@@ -2421,6 +2480,7 @@ export class FloraParkScene {
       const g = new THREE.Group();
       g.position.set(x, 0, z);
       g.scale.setScalar(scale);
+      this.collision.addCircle(x, z, 0.44 * scale);
 
       // Tapered trunk
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.44, 4.3, 8), trunkMat);
@@ -2806,8 +2866,7 @@ export class FloraParkScene {
     });
     if (this.particles) this.particles.visible = q.particlesVisible && this.currentMood !== 'twilight';
     this.bloom.enabled = q.particlesVisible;
-    if (!q.particlesVisible) this.heroFlowers.release();
-    this.heroFlowers.enabled = q.particlesVisible;
+    this.heroFlowers.setRange(q.heroRadius, q.heroCount);
     this.groundMist.group.visible = q.particlesVisible;
     this.fireflies.points.geometry.setDrawRange(0, q.particlesVisible ? Infinity : 300);
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
@@ -2847,7 +2906,7 @@ export class FloraParkScene {
     );
 
     this.cinematicAnim = {
-      start: performance.now(),
+      elapsed: 0,
       duration: 5600,
       posCurve,
       lookCurve,
@@ -2858,14 +2917,14 @@ export class FloraParkScene {
     }
   }
 
-  flyTo(posArr, targetArr, { duration = 1800, presetId = null } = {}) {
+  flyTo(posArr, targetArr, { duration = 1800, presetId = null, speciesId = null } = {}) {
     this.aerialIdleRotate = presetId === 'aerial';
     this.cinematicAnim = null;
     this.navMode = 'orbit';
     this.controls.enabled = false;
 
     this.flyAnim = {
-      start: performance.now(),
+      elapsed: 0,
       duration,
       fromPos: this.camera.position.clone(),
       toPos: new THREE.Vector3(...posArr),
@@ -2875,7 +2934,8 @@ export class FloraParkScene {
     };
 
     if (this.callbacks.onStateChange) {
-      this.callbacks.onStateChange({ cinematic: false, mode: 'orbit', activePreset: presetId });
+      const species = this.flowerStats.find((s) => s.id === speciesId);
+      this.callbacks.onStateChange({ cinematic: false, mode: 'orbit', activePreset: presetId, species });
     }
   }
 
@@ -2892,11 +2952,14 @@ export class FloraParkScene {
   focusSpecies(speciesId) {
     const vp = SPECIES_VIEWPOINTS[speciesId];
     if (vp) {
-      this.flyTo(vp.pos, vp.target, { duration: 1850, presetId: null });
+      this.flyTo(vp.pos, vp.target, { duration: 1850, speciesId });
     }
   }
 
   setMode(mode) {
+    // Choosing the current mode again must not move the camera or stop a flight
+    if (mode === this.navMode) return;
+
     this.cinematicAnim = null;
     this.flyAnim = null;
     this.aerialIdleRotate = false;
@@ -2915,6 +2978,8 @@ export class FloraParkScene {
         this.walkYaw = Math.atan2(-this._tmpForward.x, -this._tmpForward.z);
         this.walkPitch = Math.asin(Math.max(-0.6, Math.min(0.6, this._tmpForward.y)));
       }
+      this.walkEyeHeight = 1.85;
+      this.collision.resolve(this.camera.position);
       this._keepOutsideFountain();
       this._applyWalkRotation();
     } else {
@@ -3070,6 +3135,8 @@ export class FloraParkScene {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      // Resizing clears the canvas, so redraw even while paused
+      if (this.inputSuspended) this._renderFrame();
     };
     window.addEventListener('resize', this._onResize);
 
@@ -3123,8 +3190,12 @@ export class FloraParkScene {
 
   _animate() {
     this.rafId = requestAnimationFrame(this._animate);
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    // Capped so that one stalled frame does not make the camera leap
+    const dt = Math.min(this.clock.getDelta(), 0.1);
     const elapsed = this.clock.getElapsedTime();
+
+    // A dialog covers the park, so leave the last frame up
+    if (this.inputSuspended) return;
 
     this.windUniforms.uTime.value = elapsed;
 
@@ -3200,9 +3271,9 @@ export class FloraParkScene {
     }
 
     // Silky camera transitions & exponential-damped Walk movement
-    const now = performance.now();
     if (this.cinematicAnim) {
-      const rawT = Math.min(1, (now - this.cinematicAnim.start) / this.cinematicAnim.duration);
+      this.cinematicAnim.elapsed += dt * 1000;
+      const rawT = Math.min(1, this.cinematicAnim.elapsed / this.cinematicAnim.duration);
       const t = rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
       const pos = this.cinematicAnim.posCurve.getPoint(t);
       const look = this.cinematicAnim.lookCurve.getPoint(t);
@@ -3219,7 +3290,8 @@ export class FloraParkScene {
         }
       }
     } else if (this.flyAnim) {
-      const rawT = Math.min(1, (now - this.flyAnim.start) / this.flyAnim.duration);
+      this.flyAnim.elapsed += dt * 1000;
+      const rawT = Math.min(1, this.flyAnim.elapsed / this.flyAnim.duration);
       const t = 1 - Math.pow(1 - rawT, 3);
       this.camera.position.lerpVectors(this.flyAnim.fromPos, this.flyAnim.toPos, t);
       this.controls.target.lerpVectors(this.flyAnim.fromTarget, this.flyAnim.toTarget, t);
@@ -3255,7 +3327,7 @@ export class FloraParkScene {
       // Frame-rate independent buttery velocity damping
       const damp = 1 - Math.exp(-8.5 * dt);
       this.walkVel.lerp(this._tmpMove, damp);
-      this.camera.position.addScaledVector(this.walkVel, dt);
+      this.collision.move(this.camera.position, this.walkVel.x * dt, this.walkVel.z * dt);
 
       const dist = Math.hypot(this.camera.position.x, this.camera.position.z);
       if (dist > 74) {
@@ -3267,8 +3339,9 @@ export class FloraParkScene {
       this._keepOutsideFountain();
 
       const speedMag = Math.min(1, this.walkVel.length() / 7.5);
-      const targetY = 1.85 + Math.sin(elapsed * 8.5) * 0.042 * speedMag;
-      this.camera.position.y += (targetY - this.camera.position.y) * (1 - Math.exp(-10 * dt));
+      const eye = 1.85 + this.collision.groundHeight(this.camera.position.x, this.camera.position.z);
+      this.walkEyeHeight += (eye - this.walkEyeHeight) * (1 - Math.exp(-10 * dt));
+      this.camera.position.y = this.walkEyeHeight + Math.sin(elapsed * 8.5) * 0.042 * speedMag;
     } else {
       if (this.aerialIdleRotate) {
         // Continue from wherever the camera is so arriving at Top View never jumps
@@ -3289,8 +3362,17 @@ export class FloraParkScene {
     this._renderFrame();
   }
 
-  _renderFrame() {
+  /** @param {boolean} [refreshAll] redraw the mirrors even if this frame would skip them */
+  _renderFrame(refreshAll = false) {
     this.heroFlowers.update(this.camera);
+
+    // Redrawing the mirrors costs a second look at the park: every other frame is
+    // enough while the camera moves, and every fourth while it rests
+    this.camera.updateMatrixWorld();
+    const moved = !this._lastView.equals(this.camera.matrixWorld);
+    this._lastView.copy(this.camera.matrixWorld);
+    this._frame += 1;
+    const mirrorsDue = refreshAll || this._frame % (moved ? 2 : 4) === 0;
 
     // Fog and sky are authored as display colors, but mirror images hold linear light
     const { fog } = this.scene;
@@ -3300,7 +3382,7 @@ export class FloraParkScene {
     // Screen blending needs colors up to 1; mirror images can exceed that
     this.lampHalos.setScreenBlend(false);
 
-    this.reflections.forEach((r) => r.update(this.renderer, this.scene, this.camera));
+    if (mirrorsDue) this.reflections.forEach((r) => r.update(this.renderer, this.scene, this.camera));
 
     fog.color.copy(this._fogColor);
     this.skyUniforms.uLinearOutput.value = 0;

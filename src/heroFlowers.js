@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { getHeroFlower } from './heroGeometries.js';
 
-const RADIUS = 10; // meters from the camera within which flowers are upgraded
-const CAPACITY = 170; // most hero flowers at once, which bounds the triangle cost
+// Room for the largest quality setting; setRange() picks how much of it is used
+const MAX_CAPACITY = 1600;
 const MOVE_STEP = 0.5;
 const TURN_STEP = 0.985; // cosine of the turn that triggers a new selection
 
@@ -21,7 +21,9 @@ export class HeroFlowers {
    */
   constructor(scene, entries, materialsFor) {
     this.entries = entries;
-    this.enabled = true;
+    // Meters from the camera within which flowers are upgraded, and the most at once
+    this.radius = 14;
+    this.capacity = 900;
     this.species = new Map();
     this.swapped = [];
     this._position = new THREE.Vector3(Infinity, 0, 0);
@@ -34,8 +36,8 @@ export class HeroFlowers {
     for (const id of new Set(entries.map((e) => e.id))) {
       const geometry = getHeroFlower(id);
       const materials = materialsFor(id);
-      const petals = new THREE.InstancedMesh(geometry.petals, materials.petal, CAPACITY);
-      const center = new THREE.InstancedMesh(geometry.center, materials.center, CAPACITY);
+      const petals = new THREE.InstancedMesh(geometry.petals, materials.petal, MAX_CAPACITY);
+      const center = new THREE.InstancedMesh(geometry.center, materials.center, MAX_CAPACITY);
       for (const mesh of [petals, center]) {
         mesh.count = 0;
         mesh.frustumCulled = false; // instances move with the camera
@@ -44,6 +46,13 @@ export class HeroFlowers {
       petals.setColorAt(0, this._color);
       this.species.set(id, { petals, center });
     }
+  }
+
+  /** @param {number} radius meters @param {number} capacity most hero flowers at once */
+  setRange(radius, capacity) {
+    this.release();
+    this.radius = radius;
+    this.capacity = Math.min(capacity, MAX_CAPACITY);
   }
 
   get meshes() {
@@ -75,7 +84,6 @@ export class HeroFlowers {
   }
 
   update(camera) {
-    if (!this.enabled) return;
     camera.getWorldDirection(this._look);
     if (
       !this._dirty &&
@@ -109,9 +117,13 @@ export class HeroFlowers {
     }
     this._upload(touched);
     for (const { petals, center } of this.species.values()) {
-      petals.instanceMatrix.needsUpdate = true;
-      petals.instanceColor.needsUpdate = true;
-      center.instanceMatrix.needsUpdate = true;
+      if (petals.count === 0) continue;
+      // Send only the slots in use, not the whole buffer
+      for (const attribute of [petals.instanceMatrix, petals.instanceColor, center.instanceMatrix]) {
+        attribute.clearUpdateRanges();
+        attribute.addUpdateRange(0, petals.count * attribute.itemSize);
+        attribute.needsUpdate = true;
+      }
     }
   }
 
@@ -121,20 +133,20 @@ export class HeroFlowers {
     const look = this._forward;
     for (const entry of this.entries) {
       const bounds = entry.petalMesh.boundingSphere;
-      if (bounds.center.distanceTo(eye) > RADIUS + bounds.radius) continue;
+      if (bounds.center.distanceTo(eye) > this.radius + bounds.radius) continue;
       for (let index = 0; index < entry.list.length; index++) {
         const f = entry.list[index];
         const dx = f.x - eye.x;
         const dy = f.y + 0.7 * f.scale - eye.y;
         const dz = f.z - eye.z;
         const distance = dx * dx + dy * dy + dz * dz;
-        if (distance > RADIUS * RADIUS) continue;
+        if (distance > this.radius * this.radius) continue;
         // Skip flowers well behind the viewer
         if (dx * look.x + dy * look.y + dz * look.z < -1.2) continue;
         found.push({ entry, index, distance });
       }
     }
-    return found.sort((a, b) => a.distance - b.distance).slice(0, CAPACITY);
+    return found.sort((a, b) => a.distance - b.distance).slice(0, this.capacity);
   }
 
   _upload(entries) {
