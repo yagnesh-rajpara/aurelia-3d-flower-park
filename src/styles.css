@@ -259,6 +259,11 @@ body.theme-twilight .mood-btn.active {
   padding: 9px;
 }
 
+/* Text labels on wide screens, icons on phones */
+.glass-btn .btn-icon:not(:only-child) {
+  display: none;
+}
+
 .badge-num {
   display: inline-flex;
   align-items: center;
@@ -905,25 +910,74 @@ body.theme-twilight .mode-btn.active {
 }
 
 @media (max-width: 720px) {
+  /* Row 1: brand and icon buttons. Row 2: lighting moods across the full width */
   .hud-top {
     top: 12px;
     left: 12px;
     right: 12px;
-    flex-direction: column;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+    align-items: stretch;
+    gap: 8px 6px;
   }
 
   .top-actions {
-    justify-content: flex-start;
+    display: contents;
+  }
+
+  .top-actions > * {
+    pointer-events: auto;
+  }
+
+  body.hud-hidden .top-actions > * {
+    pointer-events: none;
+  }
+
+  .brand-card {
+    justify-self: start;
+    padding: 7px 14px 8px;
   }
 
   .brand-title {
-    font-size: 1.4rem;
+    font-size: 1.35rem;
+  }
+
+  .brand-meta {
+    white-space: nowrap;
+  }
+
+  .brand-meta > :not(.flower-count) {
+    display: none;
+  }
+
+  .top-actions .glass-btn {
+    align-self: center;
+    justify-content: center;
+    width: 42px;
+    height: 42px;
+    padding: 0;
+  }
+
+  .top-actions .glass-btn .btn-icon:not(:only-child) {
+    display: block;
+  }
+
+  .glass-btn .btn-label,
+  .glass-btn .badge-num {
+    display: none;
+  }
+
+  .mood-switch {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
   }
 
   .mood-btn {
-    padding: 5px 8px;
-    font-size: 0.7rem;
+    flex: 1;
+    min-height: 38px;
+    padding: 5px 4px;
+    font-size: 0.75rem;
   }
 
   .aerial-hero {
@@ -942,6 +996,42 @@ body.theme-twilight .mode-btn.active {
   .mode-btn {
     padding: 6px 11px;
     font-size: 0.72rem;
+  }
+}
+
+/* Small phones: tighten the bottom dock so both ends stay on screen */
+@media (max-width: 370px) {
+  .dock-inner {
+    gap: 4px;
+    padding: 5px;
+  }
+
+  .orbit-carousel {
+    gap: 2px;
+  }
+
+  .carousel-arrow {
+    width: 32px;
+    height: 38px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .carousel-label {
+    min-width: 0;
+    width: 92px;
+    padding: 4px 2px;
+  }
+
+  /* Long viewpoint names take two lines instead of widening the dock */
+  .carousel-title {
+    font-size: 0.74rem;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .mode-btn {
+    padding: 8px 8px;
   }
 }
 
