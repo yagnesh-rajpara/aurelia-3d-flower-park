@@ -24,6 +24,9 @@ import { SelectiveBloom } from './bloom.js';
 import { createGlintUniforms, createWaterGlints } from './waterGlints.js';
 import { createGroundMist, createLampHalos } from './atmosphere.js';
 import { attachRimLight } from './rimLight.js';
+import { createSky } from './sky.js';
+import { Butterflies } from './butterflies.js';
+import { createFireflies } from './fireflies.js';
 import { HeroFlowers } from './heroFlowers.js';
 import { attachBacklitGlow } from './translucency.js';
 import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
@@ -195,11 +198,10 @@ const LIGHTING_MOODS = {
     lensGlow: 0,
     glintStrength: 0.7,
     bloomStrength: 0.7,
+    fireflyStrength: 0,
     particleColor: 0xfff8df,
     particleOpacity: 0.52,
     waterColor: 0x2e9aab,
-    cloudColor: 0xffffff,
-    cloudOpacity: 0.72,
   },
   golden: {
     label: 'Golden Hour',
@@ -224,11 +226,10 @@ const LIGHTING_MOODS = {
     lensGlow: 0.5,
     glintStrength: 0.8,
     bloomStrength: 0.75,
+    fireflyStrength: 0,
     particleColor: 0xffdf8e,
     particleOpacity: 0.75,
     waterColor: 0x2c8599,
-    cloudColor: 0xffebd2,
-    cloudOpacity: 0.68,
   },
   sunset: {
     label: 'Rose Sunset',
@@ -253,11 +254,10 @@ const LIGHTING_MOODS = {
     lensGlow: 1.6,
     glintStrength: 0.8,
     bloomStrength: 0.85,
+    fireflyStrength: 0.45,
     particleColor: 0xffc6b5,
     particleOpacity: 0.82,
     waterColor: 0x2d6482,
-    cloudColor: 0xffc0b5,
-    cloudOpacity: 0.62,
   },
   twilight: {
     label: 'Twilight Lanterns',
@@ -282,11 +282,10 @@ const LIGHTING_MOODS = {
     lensGlow: 3.0,
     glintStrength: 1.6,
     bloomStrength: 1.0,
+    fireflyStrength: 1,
     particleColor: 0xffe680,
     particleOpacity: 0.96,
     waterColor: 0x163954,
-    cloudColor: 0x3b4d78,
-    cloudOpacity: 0.35,
   },
 };
 
@@ -424,7 +423,8 @@ export class FloraParkScene {
     this._tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
     // Animated references
-    this.butterflies = [];
+    this.butterflies = null;
+    this.fireflies = null;
     this.waterMeshes = [];
     this.waterTex = null;
     this.reflections = [];
@@ -441,8 +441,6 @@ export class FloraParkScene {
     this.lanternBulbMats = [];
     this.lanternLights = [];
     this.lanternPositions = [];
-    this.clouds = [];
-    this.cloudMat = null;
     this.particles = null;
     this.particleBasePos = null;
     this.skyUniforms = null;
@@ -466,7 +464,6 @@ export class FloraParkScene {
     // Build the full detailed 3D world
     this._setupLights();
     this._buildSkyDome();
-    this._buildClouds();
     this._buildDistantHills();
     this._buildGroundAndPaths();
     this._buildLagoonsAndBridges();
@@ -481,9 +478,9 @@ export class FloraParkScene {
     this._buildFloatingParticles();
 
     this._buildAtmosphere();
+    this._buildFireflies();
 
     batchStaticScenery(this.scene, {
-      exclude: [...this.butterflies, ...this.clouds].map((o) => o.group),
       keepMaterials: [...this.lanternBulbMats, this.fountainLensMat],
     });
 
@@ -491,6 +488,7 @@ export class FloraParkScene {
     const flowers = new Set([
       ...this.flowerInstancedEntries.flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh]),
       ...this.heroFlowers.meshes,
+      ...this.butterflies.meshes, // too small to hide a light
     ]);
     const lotus = new Set(
       this.flowerInstancedEntries
@@ -501,7 +499,7 @@ export class FloraParkScene {
       isEmitter: (o) =>
         emissive.has(o.material) ||
         o.userData.isGlint ||
-        (o === this.particles && this.currentMood === 'twilight'),
+        o === this.fireflies.points,
       // Lotus blooms and pads stay as occluders: glints lie right underneath them
       ignore: (o) => flowers.has(o) && !lotus.has(o),
       lampMaterials: [...emissive],
@@ -565,93 +563,9 @@ export class FloraParkScene {
   }
 
   _buildSkyDome() {
-    this.skyUniforms = {
-      uZenithColor: { value: new THREE.Color(LIGHTING_MOODS.golden.zenith) },
-      uHorizonColor: { value: new THREE.Color(LIGHTING_MOODS.golden.horizon) },
-      uSunDir: { value: new THREE.Vector3(96, 32, 50).normalize() },
-      uSunColor: { value: new THREE.Color(LIGHTING_MOODS.golden.sunColor) },
-      uLinearOutput: { value: 0 },
-    };
-
-    const skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: this.skyUniforms,
-      vertexShader: `
-        varying vec3 vWorldPos;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uZenithColor;
-        uniform vec3 uHorizonColor;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform float uLinearOutput;
-        varying vec3 vWorldPos;
-
-        // The sky skips tone mapping, so ease values above the knee toward a ceiling instead of
-        // letting the sun and its halo clip. Darker sky colors are left unchanged.
-        // The ceiling stays just under white so the disc keeps its tint.
-        vec3 shoulder(vec3 c) {
-          const float KNEE = 0.75;
-          const float RANGE = 0.975 - KNEE;
-          vec3 over = max(c - KNEE, 0.0);
-          return min(c, vec3(KNEE)) + RANGE * (1.0 - exp(-over / (1.0 - KNEE)));
-        }
-
-        void main() {
-          vec3 dir = normalize(vWorldPos);
-          float h = clamp(dir.y, 0.0, 1.0);
-          vec3 col = mix(uHorizonColor, uZenithColor, pow(h, 0.56));
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float halo = pow(sunDot, 10.0) * 0.36;
-          float disc = smoothstep(0.9968, 0.9993, sunDot) * 1.45;
-          col = shoulder(col + uSunColor * (halo + disc));
-          // These are display colors; reflections are stored as linear light
-          col = mix(col, pow(col, vec3(2.2)), uLinearOutput);
-          gl_FragColor = vec4(col, 1.0);
-        }
-      `,
-    });
-
-    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(310, 32, 20), skyMat));
-  }
-
-  _buildClouds() {
-    this.cloudMat = new THREE.MeshBasicMaterial({
-      color: 0xffebd2,
-      transparent: true,
-      opacity: 0.68,
-      depthWrite: false,
-    });
-    const puffGeo = new THREE.IcosahedronGeometry(1, 1);
-
-    for (let i = 0; i < 14; i++) {
-      const group = new THREE.Group();
-      const angle = (i / 14) * Math.PI * 2 + 0.25;
-      const dist = 135 + (i % 3) * 40;
-      group.position.set(Math.cos(angle) * dist, 78 + (i % 4) * 12, Math.sin(angle) * dist);
-
-      const scale = 9 + (i % 3) * 4;
-      const blobs = [
-        [0, 0, 0, 1.15, 0.42, 0.8],
-        [-0.85, -0.1, 0.1, 0.85, 0.36, 0.7],
-        [0.9, -0.12, -0.08, 0.82, 0.35, 0.68],
-      ];
-      blobs.forEach(([x, y, z, sx, sy, sz]) => {
-        const m = new THREE.Mesh(puffGeo, this.cloudMat);
-        m.position.set(x * scale, y * scale, z * scale);
-        m.scale.set(sx * scale, sy * scale, sz * scale);
-        group.add(m);
-      });
-
-      this.scene.add(group);
-      this.clouds.push({ group, angle, dist, speed: 0.008 + (i % 4) * 0.003 });
-    }
+    this.sky = createSky(this.windUniforms.uTime);
+    this.skyUniforms = this.sky.uniforms;
+    this.scene.add(this.sky.mesh);
   }
 
   /**
@@ -2807,38 +2721,28 @@ export class FloraParkScene {
     }
   }
 
-  _buildButterflies() {
-    const colors = [0xffb703, 0xff5c8a, 0x4cc9f0, 0xffffff, 0xff8fab, 0xffd166];
-    const wingGeo = new THREE.PlaneGeometry(0.24, 0.16);
-    wingGeo.translate(0.12, 0, 0);
-
-    for (let i = 0; i < 42; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: colors[i % colors.length],
-        side: THREE.DoubleSide,
-      });
-      const group = new THREE.Group();
-      const left = new THREE.Mesh(wingGeo, mat);
-      const right = new THREE.Mesh(wingGeo, mat);
-      right.scale.x = -1;
-      group.add(left, right);
-
-      const angle = (i / 42) * Math.PI * 2;
-      const radius = 14 + (i % 7) * 6.5;
-      group.position.set(Math.cos(angle) * radius, 1.8 + (i % 4) * 0.65, Math.sin(angle) * radius);
-
-      this.scene.add(group);
-      this.butterflies.push({
-        group,
-        left,
-        right,
-        radius,
-        angle,
-        speed: 0.08 + (i % 5) * 0.02,
-        bobOffset: i * 1.3,
-        flapSpeed: 12 + (i % 4) * 2.5,
-      });
+  /** Head positions of the park's flowers, for butterflies and fireflies. */
+  _flowerHeads() {
+    if (!this._heads) {
+      const heights = { tulip: 0.86, rose: 0.9, sunflower: 1.34, daisy: 0.62, lotus: 0.24, sakura: 0.74, poppy: 0.72, lavender: 1.08, dahlia: 0.86, marigold: 0.66, bluebell: 0.8, peony: 0.86 };
+      this._heads = Object.entries(this.parkData.buckets).flatMap(([id, list]) =>
+        list.map((f) => new THREE.Vector3(f.x, f.y + heights[id] * f.scale, f.z))
+      );
     }
+    return this._heads;
+  }
+
+  _buildButterflies() {
+    this.butterflies = new Butterflies(this.scene, this._flowerHeads());
+  }
+
+  _buildFireflies() {
+    this.fireflies = createFireflies(this._flowerHeads(), {
+      uTime: this.windUniforms.uTime,
+      uLinearOutput: this.skyUniforms.uLinearOutput,
+      fogDensity: this.haloFogDensity,
+    });
+    this.scene.add(this.fireflies.points);
   }
 
   _buildFloatingParticles() {
@@ -2900,11 +2804,12 @@ export class FloraParkScene {
     this.reflections.forEach((r) => {
       r.resolutionScale = q.reflectionScale;
     });
-    if (this.particles) this.particles.visible = q.particlesVisible;
+    if (this.particles) this.particles.visible = q.particlesVisible && this.currentMood !== 'twilight';
     this.bloom.enabled = q.particlesVisible;
     if (!q.particlesVisible) this.heroFlowers.release();
     this.heroFlowers.enabled = q.particlesVisible;
     this.groundMist.group.visible = q.particlesVisible;
+    this.fireflies.points.geometry.setDrawRange(0, q.particlesVisible ? Infinity : 300);
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
     if (this.fountainDroplets) this.fountainDroplets.visible = q.particlesVisible;
   }
@@ -3090,10 +2995,15 @@ export class FloraParkScene {
       this.fountainStreamUniforms.uHighlight.value.setHex(moodKey === 'golden' || moodKey === 'sunset' ? 0xfff8f0 : 0xf6fdff);
     }
 
-    if (this.cloudMat) {
-      this.cloudMat.color.setHex(mood.cloudColor);
-      this.cloudMat.opacity = mood.cloudOpacity;
-    }
+    this.sky.setMood(moodKey);
+
+    const fireflyStrength = mood.fireflyStrength;
+    this.fireflies.uniforms.uStrength.value = fireflyStrength;
+    this.fireflies.points.visible = fireflyStrength > 0;
+    // Butterflies sleep at night, and fireflies replace the drifting pollen
+    this.butterflies.asleep = moodKey === 'twilight';
+    this.butterflies.setDaylight(moodKey === 'twilight' ? 0.08 : moodKey === 'sunset' ? 0.6 : 1);
+    this.particles.visible = moodKey !== 'twilight' && this.currentQuality !== 'smooth';
 
     if (this.particleMat) {
       this.particleMat.color.setHex(mood.particleColor);
@@ -3272,28 +3182,9 @@ export class FloraParkScene {
       this.fountainMist.rotation.y = elapsed * 0.14;
     }
 
-    // Lazy drifting clouds high above the horizon
-    for (const c of this.clouds) {
-      c.angle += c.speed * dt;
-      c.group.position.x = Math.cos(c.angle) * c.dist;
-      c.group.position.z = Math.sin(c.angle) * c.dist;
-    }
+    this.butterflies.update(dt, elapsed, this.camera);
 
-    // Animated butterflies gliding gracefully over flowerbeds
-    for (const b of this.butterflies) {
-      b.angle += b.speed * dt;
-      const r = b.radius + Math.sin(elapsed * 0.7 + b.bobOffset) * 2.2;
-      const y = 1.65 + Math.sin(elapsed * 1.9 + b.bobOffset) * 0.55;
-      const nextA = b.angle + 0.08;
-      b.group.position.set(Math.cos(b.angle) * r, y, Math.sin(b.angle) * r);
-      b.group.lookAt(Math.cos(nextA) * r, y, Math.sin(nextA) * r);
-
-      const flap = Math.sin(elapsed * b.flapSpeed + b.bobOffset) * 1.05;
-      b.left.rotation.z = flap;
-      b.right.rotation.z = -flap;
-    }
-
-    // Drifting golden pollen / sakura petals / fireflies
+    // Drifting golden pollen and sakura petals
     if (this.particles && this.particles.visible && this.particleBasePos) {
       const attr = this.particles.geometry.attributes.position;
       const arr = attr.array;
