@@ -9,8 +9,10 @@ import { createPetalTexture, createPetalNormalTexture } from './textures.js';
  * across all 24,423 instances in the park, on a crisp studio turntable.
  */
 export class FlowerDesignGallery {
-  constructor({ onJumpToZone } = {}) {
+  constructor({ onJumpToZone, onOpenChange } = {}) {
     this.onJumpToZone = onJumpToZone;
+    this.onOpenChange = onOpenChange;
+    this.returnFocusEl = null;
     this.modal = document.getElementById('flower-gallery-modal');
     this.canvasWrap = document.getElementById('gallery-canvas-wrap');
     this.listEl = document.getElementById('gallery-species-tabs');
@@ -44,11 +46,33 @@ export class FlowerDesignGallery {
     this.modal?.addEventListener('click', (e) => {
       if (e.target === this.modal) this.close();
     });
+    this.modal?.addEventListener('keydown', (e) => this._trapFocus(e));
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.isOpen) this.close();
+    });
     this.jumpBtn?.addEventListener('click', () => {
       const id = this.activeSpeciesId;
       this.close();
       if (this.onJumpToZone) this.onJumpToZone(id);
     });
+  }
+
+  get isOpen() {
+    return !this.modal.hidden;
+  }
+
+  _trapFocus(e) {
+    if (e.key !== 'Tab') return;
+    const buttons = this.modal.querySelectorAll('button');
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
   }
 
   _ensureScene() {
@@ -226,7 +250,10 @@ export class FlowerDesignGallery {
   }
 
   open(speciesId) {
+    if (!this.isOpen) this.returnFocusEl = document.activeElement;
     this.modal.hidden = false;
+    this.closeBtn?.focus();
+    this.onOpenChange?.(true);
     this._ensureScene();
     this._onResize();
     this.selectSpecies(speciesId || this.activeSpeciesId || 'rose');
@@ -246,6 +273,9 @@ export class FlowerDesignGallery {
 
   close() {
     this.modal.hidden = true;
+    this.returnFocusEl?.focus();
+    this.returnFocusEl = null;
+    this.onOpenChange?.(false);
     if (this.rafId) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;

@@ -909,6 +909,12 @@ body.theme-twilight .mode-btn.active {
     top: 12px;
     left: 12px;
     right: 12px;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .top-actions {
+    justify-content: flex-start;
   }
 
   .brand-title {

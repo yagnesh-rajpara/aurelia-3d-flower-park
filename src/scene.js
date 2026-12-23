@@ -20,6 +20,7 @@ import {
   createContactShadowTexture,
 } from './textures.js';
 import { createFlowerSpeciesLibrary, attachWindShader } from './flowerGeometries.js';
+import { batchStaticScenery } from './staticBatching.js';
 import {
   PARK_METRICS,
   LAGOON_ARCS,
@@ -252,6 +253,15 @@ const LIGHTING_MOODS = {
   },
 };
 
+// Flower beds are split into square cells so the GPU can skip those outside the view
+const FLOWER_CELL_SIZE = 30;
+
+// Walk mode keeps visitors just outside the fountain plinth (radius 5.75)
+const FOUNTAIN_WALK_RADIUS = 6.3;
+
+const AERIAL_ORBIT_RADIUS = 14;
+const AERIAL_ORBIT_HEIGHT = 128;
+
 export const QUALITY_PRESETS = {
   ultra: { label: 'Ultra', dprCap: 2.0, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
   balanced: { label: 'Balanced', dprCap: 1.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
@@ -316,6 +326,7 @@ export class FloraParkScene {
 
     // Walk mode input state (supports simultaneous Android joystick + right-thumb look!)
     this.keys = new Set();
+    this.inputSuspended = false;
     this.walkYaw = 0;
     this.walkPitch = -0.06;
     this.walkVel = new THREE.Vector3();
@@ -384,6 +395,11 @@ export class FloraParkScene {
     this._buildAllFlowers();
     this._buildButterflies();
     this._buildFloatingParticles();
+
+    batchStaticScenery(this.scene, {
+      exclude: [...this.butterflies, ...this.clouds].map((o) => o.group),
+      keepMaterials: this.lanternBulbMats,
+    });
 
     // Apply initial lighting mood & bake sky reflection environment map
     this.setMood('golden');
@@ -2407,45 +2423,12 @@ export class FloraParkScene {
         spec.wind
       );
 
-      const petalMesh = new THREE.InstancedMesh(spec.petals, petalMat, count);
-      const centerMesh = new THREE.InstancedMesh(spec.center, centerMat, count);
-      const stemMesh = new THREE.InstancedMesh(spec.stem, stemMat, count);
-
-      petalMesh.receiveShadow = false;
-      centerMesh.receiveShadow = false;
-      stemMesh.receiveShadow = false;
-
-      for (let i = 0; i < count; i++) {
-        const f = list[i];
-        dummy.position.set(f.x, f.y, f.z);
-        dummy.rotation.set(f.rx, f.ry, f.rz);
-        dummy.scale.setScalar(f.scale);
-        dummy.updateMatrix();
-
-        petalMesh.setMatrixAt(i, dummy.matrix);
-        centerMesh.setMatrixAt(i, dummy.matrix);
-        stemMesh.setMatrixAt(i, dummy.matrix);
-
-        tmpColor.set(f.color);
-        const hsl = {};
-        tmpColor.getHSL(hsl);
-        const shift = ((i * 73) % 100) / 100 - 0.5;
-        tmpColor.setHSL(
-          (hsl.h + shift * 0.025 + 1) % 1,
-          Math.min(1, Math.max(0, hsl.s + shift * 0.06)),
-          Math.min(0.96, Math.max(0.18, hsl.l + shift * 0.07))
-        );
-        petalMesh.setColorAt(i, tmpColor);
-      }
-
-      petalMesh.instanceMatrix.needsUpdate = true;
-      if (petalMesh.instanceColor) petalMesh.instanceColor.needsUpdate = true;
-      centerMesh.instanceMatrix.needsUpdate = true;
-      stemMesh.instanceMatrix.needsUpdate = true;
-
-      this.scene.add(petalMesh);
-      this.scene.add(centerMesh);
-      this.scene.add(stemMesh);
+      const cells = new Map();
+      list.forEach((flower, speciesIndex) => {
+        const key = `${Math.round(flower.x / FLOWER_CELL_SIZE)},${Math.round(flower.z / FLOWER_CELL_SIZE)}`;
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push({ flower, speciesIndex });
+      });
 
       // Authentic botanical heliotropism strength (0 = ignores sun, 1 = strong sun-tracker)
       const heliotropismMap = {
@@ -2462,14 +2445,49 @@ export class FloraParkScene {
         lavender: 0.0,
         lotus: 0.0,
       };
-      this.flowerInstancedEntries.push({
-        id: spec.id,
-        list,
-        petalMesh,
-        centerMesh,
-        stemMesh,
-        heliotropism: heliotropismMap[spec.id] ?? 0,
-      });
+      for (const cell of cells.values()) {
+        const petalMesh = new THREE.InstancedMesh(spec.petals, petalMat, cell.length);
+        const centerMesh = new THREE.InstancedMesh(spec.center, centerMat, cell.length);
+        const stemMesh = new THREE.InstancedMesh(spec.stem, stemMat, cell.length);
+
+        cell.forEach(({ flower: f, speciesIndex }, i) => {
+          dummy.position.set(f.x, f.y, f.z);
+          dummy.rotation.set(f.rx, f.ry, f.rz);
+          dummy.scale.setScalar(f.scale);
+          dummy.updateMatrix();
+
+          petalMesh.setMatrixAt(i, dummy.matrix);
+          centerMesh.setMatrixAt(i, dummy.matrix);
+          stemMesh.setMatrixAt(i, dummy.matrix);
+
+          tmpColor.set(f.color);
+          const hsl = {};
+          tmpColor.getHSL(hsl);
+          const shift = ((speciesIndex * 73) % 100) / 100 - 0.5;
+          tmpColor.setHSL(
+            (hsl.h + shift * 0.025 + 1) % 1,
+            Math.min(1, Math.max(0, hsl.s + shift * 0.06)),
+            Math.min(0.96, Math.max(0.18, hsl.l + shift * 0.07))
+          );
+          petalMesh.setColorAt(i, tmpColor);
+        });
+
+        const cellList = cell.map(({ flower }) => flower);
+        const bounds = this._flowerCellBounds(cellList);
+        for (const mesh of [petalMesh, centerMesh, stemMesh]) {
+          mesh.boundingSphere = bounds.clone();
+          this.scene.add(mesh);
+        }
+
+        this.flowerInstancedEntries.push({
+          id: spec.id,
+          list: cellList,
+          petalMesh,
+          centerMesh,
+          stemMesh,
+          heliotropism: heliotropismMap[spec.id] ?? 0,
+        });
+      }
 
       this.flowerStats.push({
         id: spec.id,
@@ -2489,6 +2507,18 @@ export class FloraParkScene {
         species: this.flowerStats,
       });
     }
+  }
+
+  /**
+   * Culling sphere for one cell of flowers. The margin covers blossom size, lean,
+   * sun-tracking and the strongest wind sway, so visible flowers are never culled.
+   */
+  _flowerCellBounds(list) {
+    const box = new THREE.Box3();
+    const point = new THREE.Vector3();
+    for (const f of list) box.expandByPoint(point.set(f.x, f.y, f.z));
+    box.expandByScalar(3);
+    return box.getBoundingSphere(new THREE.Sphere());
   }
 
   /**
@@ -2724,6 +2754,7 @@ export class FloraParkScene {
         this.walkYaw = Math.atan2(-this._tmpForward.x, -this._tmpForward.z);
         this.walkPitch = Math.asin(Math.max(-0.6, Math.min(0.6, this._tmpForward.y)));
       }
+      this._keepOutsideFountain();
       this._applyWalkRotation();
     } else {
       this._tmpForward.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
@@ -2829,6 +2860,25 @@ export class FloraParkScene {
     this._applyWalkRotation();
   }
 
+  _keepOutsideFountain() {
+    const { position } = this.camera;
+    const dist = Math.hypot(position.x, position.z);
+    if (dist >= FOUNTAIN_WALK_RADIUS) return;
+    if (dist < 0.001) {
+      position.z = FOUNTAIN_WALK_RADIUS;
+      return;
+    }
+    const s = FOUNTAIN_WALK_RADIUS / dist;
+    position.x *= s;
+    position.z *= s;
+  }
+
+  /** Ignores movement keys while a dialog covers the park. */
+  setInputSuspended(suspended) {
+    this.inputSuspended = suspended;
+    this.keys.clear();
+  }
+
   _applyWalkRotation() {
     this._tmpEuler.set(this.walkPitch, this.walkYaw, 0, 'YXZ');
     this.camera.quaternion.setFromEuler(this._tmpEuler);
@@ -2852,6 +2902,7 @@ export class FloraParkScene {
 
     this._onKeyDown = (e) => {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (this.inputSuspended) return;
       this.keys.add(e.code);
     };
     this._onKeyUp = (e) => {
@@ -2859,6 +2910,9 @@ export class FloraParkScene {
     };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
+    // keyup never arrives if focus leaves mid-press, so release everything
+    this._onBlur = () => this.keys.clear();
+    window.addEventListener('blur', this._onBlur);
 
     const dom = this.renderer.domElement;
     this._onPointerDown = (e) => {
@@ -3050,15 +3104,23 @@ export class FloraParkScene {
         this.camera.position.z *= s;
       }
 
+      this._keepOutsideFountain();
+
       const speedMag = Math.min(1, this.walkVel.length() / 7.5);
       const targetY = 1.85 + Math.sin(elapsed * 8.5) * 0.042 * speedMag;
       this.camera.position.y += (targetY - this.camera.position.y) * (1 - Math.exp(-10 * dt));
     } else {
       if (this.aerialIdleRotate) {
-        const ang = elapsed * 0.05;
-        this.camera.position.x = Math.sin(ang) * 14;
-        this.camera.position.z = Math.cos(ang) * 14;
-        this.camera.position.y = 128;
+        // Continue from wherever the camera is so arriving at Top View never jumps
+        const { position } = this.camera;
+        const ease = 1 - Math.exp(-2 * dt);
+        const ang = Math.atan2(position.x, position.z) + dt * 0.05;
+        const radius = THREE.MathUtils.lerp(Math.hypot(position.x, position.z), AERIAL_ORBIT_RADIUS, ease);
+        position.set(
+          Math.sin(ang) * radius,
+          THREE.MathUtils.lerp(position.y, AERIAL_ORBIT_HEIGHT, ease),
+          Math.cos(ang) * radius
+        );
         this.controls.target.set(0, 0, 0);
       }
       this.controls.update();
@@ -3072,6 +3134,7 @@ export class FloraParkScene {
     window.removeEventListener('resize', this._onResize);
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
+    window.removeEventListener('blur', this._onBlur);
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
     if (this.envRenderTarget) this.envRenderTarget.dispose();
