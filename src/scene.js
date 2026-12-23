@@ -655,16 +655,20 @@ export class FloraParkScene {
     aveEW.receiveShadow = true;
     this.scene.add(aveEW);
 
-    const diagLen = PARK_METRICS.outerRingStart * 2;
-    const diagGeo = new THREE.PlaneGeometry(PARK_METRICS.diagPathHalfWidth * 2, diagLen);
-    [Math.PI / 4, -Math.PI / 4].forEach((rot) => {
+    // Diagonal cobblestone paths ONLY in the outer ring (between the 8 flower wedges) —
+    // removed inside the small inner Rose Parterre circle so no stone cuts through the roses!
+    const diagSegLen = PARK_METRICS.outerRingStart - PARK_METRICS.innerRingEnd + 0.6;
+    const diagMidR = (PARK_METRICS.innerRingEnd + PARK_METRICS.outerRingStart) * 0.5;
+    const diagGeo = new THREE.PlaneGeometry(PARK_METRICS.diagPathHalfWidth * 2, diagSegLen);
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + i * (Math.PI / 2);
       const diag = new THREE.Mesh(diagGeo, pathMat);
       diag.rotation.x = -Math.PI / 2;
-      diag.rotation.z = rot;
-      diag.position.y = 0.034;
+      diag.rotation.z = -a + Math.PI / 2;
+      diag.position.set(Math.cos(a) * diagMidR, 0.034, Math.sin(a) * diagMidR);
       diag.receiveShadow = true;
       this.scene.add(diag);
-    });
+    }
 
     // Crisp carved stone curbs
     const curbMat = new THREE.MeshStandardMaterial({
