@@ -183,8 +183,8 @@ export function createPetalTexture(style = 'veined') {
     ctx.quadraticCurveTo(cpX, cpY, endX, endY);
     ctx.strokeStyle =
       style === 'sunflower'
-        ? `rgba(130, 72, 6, ${isMajor ? 0.22 : 0.1})`
-        : `rgba(98, 84, 88, ${isMajor ? 0.15 : 0.065})`;
+        ? `rgba(130, 72, 6, ${isMajor ? 0.15 : 0.06})`
+        : `rgba(98, 84, 88, ${isMajor ? 0.08 : 0.03})`;
     ctx.lineWidth = isMajor ? 2.1 : 1.0;
     ctx.stroke();
   }

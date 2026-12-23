@@ -24,6 +24,7 @@ import { SelectiveBloom } from './bloom.js';
 import { createGlintUniforms, createWaterGlints } from './waterGlints.js';
 import { createGroundMist, createLampHalos } from './atmosphere.js';
 import { attachRimLight } from './rimLight.js';
+import { HeroFlowers } from './heroFlowers.js';
 import { attachBacklitGlow } from './translucency.js';
 import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
 import { attachTiledCausticFloor, attachLagoonBedCaustics, attachShallowClarity } from './caustics.js';
@@ -475,6 +476,7 @@ export class FloraParkScene {
     this._buildLanterns();
     this._buildTrees();
     this._buildAllFlowers();
+    this._buildHeroFlowers();
     this._buildButterflies();
     this._buildFloatingParticles();
 
@@ -486,9 +488,10 @@ export class FloraParkScene {
     });
 
     const emissive = new Set([...this.lanternBulbMats, this.fountainLensMat]);
-    const flowers = new Set(
-      this.flowerInstancedEntries.flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh])
-    );
+    const flowers = new Set([
+      ...this.flowerInstancedEntries.flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh]),
+      ...this.heroFlowers.meshes,
+    ]);
     const lotus = new Set(
       this.flowerInstancedEntries
         .filter((e) => e.id === 'lotus')
@@ -506,6 +509,9 @@ export class FloraParkScene {
 
     // Apply initial lighting mood & bake sky reflection environment map
     this.setMood('golden');
+    // Compile every shader now, so walking up to a hero flower never stalls a frame
+    this.renderer.compile(this.scene, this.camera);
+    this.heroFlowers.warmUp(() => this.renderer.render(this.scene, this.camera));
 
     this._bindEvents();
     this._animate = this._animate.bind(this);
@@ -1259,7 +1265,10 @@ export class FloraParkScene {
       height: POOL_WATER_HEIGHT,
       surfaces: [poolWater],
       // The raised basin rim blocks every flower bed from the pool's point of view
-      hideFromMirror: (hide) => this._hideFlowers(hide, () => true),
+      hideFromMirror: (hide) => {
+        this._hideFlowers(hide, () => true);
+        this.heroFlowers?.meshes.forEach(hide);
+      },
     });
     poolWater.material = new THREE.ShaderMaterial({
       ...basinWaterShader,
@@ -1990,7 +1999,7 @@ export class FloraParkScene {
           color: palette[f % palette.length],
           map: this._rosePetalTex,
           normalMap: this._petalNormalTex,
-          normalScale: new THREE.Vector2(0.85, 0.85),
+          normalScale: new THREE.Vector2(0.4, 0.4),
           roughness: 0.46,
           side: THREE.DoubleSide,
         });
@@ -2085,7 +2094,7 @@ export class FloraParkScene {
         color: colorHex,
         map: this._rosePetalTex,
         normalMap: this._petalNormalTex,
-        normalScale: new THREE.Vector2(0.85, 0.85),
+        normalScale: new THREE.Vector2(0.4, 0.4),
         roughness: 0.46,
         side: THREE.DoubleSide,
       });
@@ -2564,11 +2573,47 @@ export class FloraParkScene {
     }
   }
 
+  _createPetalMaterial(spec, map, { vertexColors = false } = {}) {
+    const material = attachWindShader(
+      new THREE.MeshStandardMaterial({
+        map,
+        vertexColors,
+        normalMap: this._petalNormalTex,
+        normalScale: new THREE.Vector2(0.4, 0.4),
+        roughness: 0.48,
+        metalness: 0.03,
+        envMapIntensity: 0.72,
+        side: THREE.DoubleSide,
+      }),
+      this.windUniforms,
+      spec.wind
+    );
+    attachBacklitGlow(material, this.sunUniforms, PETAL_GLOW[spec.id]);
+    attachRimLight(material, this.rimUniforms, 0.45);
+    return material;
+  }
+
+  /** Detailed models for the flowers closest to the camera. */
+  _buildHeroFlowers() {
+    this.heroFlowers = new HeroFlowers(this.scene, this.flowerInstancedEntries, (id) => {
+      const spec = this.speciesLib[id];
+      return {
+        petal: this._createPetalMaterial(spec, this._petalTexCache[spec.petalStyle], { vertexColors: true }),
+        center: attachWindShader(
+          new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }),
+          this.windUniforms,
+          spec.wind
+        ),
+      };
+    });
+  }
+
   _buildAllFlowers() {
     this.parkData = generateParkFlowers();
 
     const normalTex = this._petalNormalTex;
-    const petalTexCache = { rose: this._rosePetalTex };
+    // Kept so hero flowers reuse the same textures
+    const petalTexCache = (this._petalTexCache = { rose: this._rosePetalTex });
     const getPetalTex = (style) => {
       if (!petalTexCache[style]) {
         petalTexCache[style] = createPetalTexture(style);
@@ -2586,22 +2631,7 @@ export class FloraParkScene {
 
       const count = list.length;
 
-      const petalMat = attachWindShader(
-        new THREE.MeshStandardMaterial({
-          map: getPetalTex(spec.petalStyle),
-          normalMap: normalTex,
-          normalScale: new THREE.Vector2(0.88, 0.88),
-          roughness: 0.48,
-          metalness: 0.03,
-          envMapIntensity: 0.72,
-          side: THREE.DoubleSide,
-        }),
-        this.windUniforms,
-        spec.wind
-      );
-
-      attachBacklitGlow(petalMat, this.sunUniforms, PETAL_GLOW[id]);
-      attachRimLight(petalMat, this.rimUniforms, 0.45);
+      const petalMat = this._createPetalMaterial(spec, getPetalTex(spec.petalStyle));
 
       const centerMat = attachWindShader(
         new THREE.MeshStandardMaterial({
@@ -2872,6 +2902,8 @@ export class FloraParkScene {
     });
     if (this.particles) this.particles.visible = q.particlesVisible;
     this.bloom.enabled = q.particlesVisible;
+    if (!q.particlesVisible) this.heroFlowers.release();
+    this.heroFlowers.enabled = q.particlesVisible;
     this.groundMist.group.visible = q.particlesVisible;
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
     if (this.fountainDroplets) this.fountainDroplets.visible = q.particlesVisible;
@@ -3069,6 +3101,8 @@ export class FloraParkScene {
     }
 
     this._updateEnvMap(mood);
+    // Heliotropism rewrites flower transforms, so hand every flower back first
+    this.heroFlowers.release();
     this._updateFlowerHeliotropism(moodKey, mood.sunPos);
 
     if (this.callbacks.onMoodChange) {
@@ -3365,6 +3399,8 @@ export class FloraParkScene {
   }
 
   _renderFrame() {
+    this.heroFlowers.update(this.camera);
+
     // Fog and sky are authored as display colors, but mirror images hold linear light
     const { fog } = this.scene;
     this._fogColor.copy(fog.color);
