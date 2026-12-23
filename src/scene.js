@@ -20,6 +20,7 @@ import {
   createContactShadowTexture,
 } from './textures.js';
 import { createFlowerSpeciesLibrary, attachWindShader } from './flowerGeometries.js';
+import { attachBacklitGlow } from './translucency.js';
 import { batchStaticScenery } from './staticBatching.js';
 import {
   PARK_METRICS,
@@ -253,6 +254,23 @@ const LIGHTING_MOODS = {
   },
 };
 
+// How strongly each species glows when the sun shines through its petals
+const PETAL_GLOW = {
+  tulip: { strength: 2.8 },
+  poppy: { strength: 3.1 },
+  sakura: { strength: 3.0, tint: 0xffd9c4 },
+  rose: { strength: 2.7 },
+  sunflower: { strength: 3.0 },
+  peony: { strength: 1.8 },
+  lotus: { strength: 1.8 },
+  daisy: { strength: 1.6 },
+  marigold: { strength: 1.6 },
+  dahlia: { strength: 1.6 },
+  // Paler tint so the warmth does not grey out blue petals
+  bluebell: { strength: 1.6, tint: 0xffeedd },
+  lavender: { strength: 1.2, tint: 0xffeedd },
+};
+
 // Flower beds are split into square cells so the GPU can skip those outside the view
 const FLOWER_CELL_SIZE = 30;
 
@@ -315,6 +333,12 @@ export class FloraParkScene {
     this.windUniforms = {
       uTime: { value: 0 },
       uWindStrength: { value: 1.0 },
+    };
+
+    // Shared by every translucent petal and leaf; setMood() keeps them on the sun
+    this.sunUniforms = {
+      uSunDirection: { value: new THREE.Vector3(...LIGHTING_MOODS.golden.sunPos).normalize() },
+      uSunRadiance: { value: new THREE.Color(LIGHTING_MOODS.golden.sunColor) },
     };
 
     // Camera animation state
@@ -1861,6 +1885,8 @@ export class FloraParkScene {
       envMapIntensity: 0.65,
       side: THREE.DoubleSide,
     });
+    attachBacklitGlow(ivyMat, this.sunUniforms, { strength: 4.2, tint: 0xf2ff8c, baseThickness: 1.0 });
+    ivyMat.userData.batchSafeShader = true;
 
     // Gently curved 3D ivy spray card geometry (much richer than flat planes or rocky blobs!)
     const ivyCardGeo = new THREE.PlaneGeometry(0.68, 0.68, 3, 3);
@@ -2402,6 +2428,8 @@ export class FloraParkScene {
         spec.wind
       );
 
+      attachBacklitGlow(petalMat, this.sunUniforms, PETAL_GLOW[id]);
+
       const centerMat = attachWindShader(
         new THREE.MeshStandardMaterial({
           color: spec.centerColor,
@@ -2780,6 +2808,8 @@ export class FloraParkScene {
     this.sunLight.color.setHex(mood.sunColor);
     this.sunLight.intensity = mood.sunIntensity;
     this.sunLight.position.set(...mood.sunPos);
+    this.sunUniforms.uSunDirection.value.set(...mood.sunPos).normalize();
+    this.sunUniforms.uSunRadiance.value.setHex(mood.sunColor).multiplyScalar(mood.sunIntensity);
 
     this.hemiLight.color.setHex(mood.hemiSky);
     this.hemiLight.groundColor.setHex(mood.hemiGround);
