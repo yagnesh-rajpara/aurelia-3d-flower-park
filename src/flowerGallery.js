@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createFlowerSpeciesLibrary } from './flowerGeometries.js';
+import { getHeroFlower } from './heroGeometries.js';
 import { createPetalTexture, createPetalNormalTexture } from './textures.js';
 
 /**
@@ -207,17 +208,19 @@ export class FlowerDesignGallery {
 
     this.petalMat = new THREE.MeshStandardMaterial({
       color: this.activeSwatch,
+      vertexColors: true,
       map: this._getPetalTexture(spec.petalStyle),
       normalMap: this.normalTex,
-      normalScale: new THREE.Vector2(0.95, 0.95),
+      normalScale: new THREE.Vector2(0.4, 0.4),
       roughness: 0.45,
       metalness: 0.02,
       side: THREE.DoubleSide,
     });
 
     const centerMat = new THREE.MeshStandardMaterial({
-      color: spec.centerColor,
-      roughness: 0.8,
+      vertexColors: true,
+      roughness: 0.7,
+      side: THREE.DoubleSide,
     });
 
     const stemMat = new THREE.MeshStandardMaterial({
@@ -226,8 +229,9 @@ export class FlowerDesignGallery {
       side: THREE.DoubleSide,
     });
 
-    const petalsMesh = new THREE.Mesh(spec.petals, this.petalMat);
-    const centerMesh = new THREE.Mesh(spec.center, centerMat);
+    const hero = getHeroFlower(id);
+    const petalsMesh = new THREE.Mesh(hero.petals, this.petalMat);
+    const centerMesh = new THREE.Mesh(hero.center, centerMat);
     const stemMesh = new THREE.Mesh(spec.stem, stemMat);
 
     this.flowerGroup.add(petalsMesh, centerMesh, stemMesh);

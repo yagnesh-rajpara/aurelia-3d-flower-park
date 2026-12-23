@@ -8,7 +8,7 @@ const IGNORED_MATERIAL_KEYS = new Set(['uuid', 'name', 'version', '_listeners'])
  * Materials listed in `keepMaterials` are never unified.
  */
 function materialKey(material, keepMaterials) {
-  if (keepMaterials.has(material)) return material.uuid;
+  if (keepMaterials.has(material) || material.userData.batchSafeShader) return material.uuid;
 
   const parts = [material.type];
   for (const key of Object.keys(material).sort()) {
@@ -38,7 +38,8 @@ function isBatchable(object) {
     !Array.isArray(object.material) &&
     !object.material.transparent && // blending depends on draw order
     !object.material.isShaderMaterial &&
-    !Object.hasOwn(object.material, 'onBeforeCompile') && // world-space noise is rounding-sensitive
+    // World-space noise is rounding-sensitive; shaders that are not can opt in
+    (!Object.hasOwn(object.material, 'onBeforeCompile') || object.material.userData.batchSafeShader) &&
     !isFlat(object.geometry) &&
     object.matrixWorld.determinant() > 0 // mirrored meshes need flipped winding
   );

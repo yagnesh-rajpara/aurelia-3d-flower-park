@@ -20,10 +20,19 @@ import {
   createContactShadowTexture,
 } from './textures.js';
 import { createFlowerSpeciesLibrary, attachWindShader } from './flowerGeometries.js';
+import { SelectiveBloom } from './bloom.js';
+import { createGlintUniforms, createWaterGlints } from './waterGlints.js';
+import { createGroundMist, createLampHalos } from './atmosphere.js';
+import { attachRimLight } from './rimLight.js';
+import { HeroFlowers } from './heroFlowers.js';
+import { attachBacklitGlow } from './translucency.js';
+import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
+import { attachTiledCausticFloor, attachLagoonBedCaustics, attachShallowClarity } from './caustics.js';
 import { batchStaticScenery } from './staticBatching.js';
 import {
   PARK_METRICS,
   LAGOON_ARCS,
+  isInsideLagoon,
   generateParkFlowers,
   CAMERA_PRESETS,
   SPECIES_VIEWPOINTS,
@@ -170,15 +179,22 @@ const LIGHTING_MOODS = {
     ground: 0x89b37c,
     sunColor: 0xfff7e6,
     sunIntensity: 2.35,
+    rimColor: 0x9fd4ff,
+    rimIntensity: 0.55,
+    mistOpacity: 0.48,
+    haloStrength: 0,
     sunPos: [65, 84, 48],
     hemiSky: 0xd4edff,
     hemiGround: 0x4b7038,
     hemiIntensity: 1.12,
     fogColor: 0xd6ecfa,
     fogDensity: 0.0036,
-    exposure: 1.08,
+    exposure: 0.96,
     lanternGlow: 0.12,
     lanternLight: 0.0,
+    lensGlow: 0,
+    glintStrength: 0.7,
+    bloomStrength: 0.7,
     particleColor: 0xfff8df,
     particleOpacity: 0.52,
     waterColor: 0x2e9aab,
@@ -192,15 +208,22 @@ const LIGHTING_MOODS = {
     ground: 0x7c8f58,
     sunColor: 0xffcb78,
     sunIntensity: 2.85,
+    rimColor: 0xffc35c,
+    rimIntensity: 0.6,
+    mistOpacity: 0.36,
+    haloStrength: 0,
     sunPos: [96, 32, 50],
     hemiSky: 0xffdfba,
     hemiGround: 0x4c5d2e,
     hemiIntensity: 0.96,
     fogColor: 0xf4d2ae,
     fogDensity: 0.0042,
-    exposure: 1.12,
+    exposure: 1.02,
     lanternGlow: 0.75,
     lanternLight: 1.0,
+    lensGlow: 0.5,
+    glintStrength: 0.8,
+    bloomStrength: 0.75,
     particleColor: 0xffdf8e,
     particleOpacity: 0.75,
     waterColor: 0x2c8599,
@@ -214,15 +237,22 @@ const LIGHTING_MOODS = {
     ground: 0x5c534e,
     sunColor: 0xff9062,
     sunIntensity: 2.3,
+    rimColor: 0xff8f7a,
+    rimIntensity: 0.45,
+    mistOpacity: 0.52,
+    haloStrength: 0.45,
     sunPos: [-98, 22, -38],
     hemiSky: 0xffb3a7,
     hemiGround: 0x3f4030,
     hemiIntensity: 0.82,
     fogColor: 0xe49f96,
     fogDensity: 0.0046,
-    exposure: 1.08,
-    lanternGlow: 1.8,
+    exposure: 0.94,
+    lanternGlow: 1.5,
     lanternLight: 2.8,
+    lensGlow: 1.6,
+    glintStrength: 0.8,
+    bloomStrength: 0.85,
     particleColor: 0xffc6b5,
     particleOpacity: 0.82,
     waterColor: 0x2d6482,
@@ -236,15 +266,22 @@ const LIGHTING_MOODS = {
     ground: 0x1a2621,
     sunColor: 0x9abaff,
     sunIntensity: 0.82,
+    rimColor: 0x7f9dff,
+    rimIntensity: 0.22,
+    mistOpacity: 0.55,
+    haloStrength: 0.8,
     sunPos: [-60, 58, 65],
     hemiSky: 0x4a6fa5,
     hemiGround: 0x1b2b1e,
     hemiIntensity: 0.58,
     fogColor: 0x192542,
     fogDensity: 0.0054,
-    exposure: 1.08,
-    lanternGlow: 3.4,
+    exposure: 1.02,
+    lanternGlow: 2.6,
     lanternLight: 6.0,
+    lensGlow: 3.0,
+    glintStrength: 1.6,
+    bloomStrength: 1.0,
     particleColor: 0xffe680,
     particleOpacity: 0.96,
     waterColor: 0x163954,
@@ -253,19 +290,43 @@ const LIGHTING_MOODS = {
   },
 };
 
+// How strongly each species glows when the sun shines through its petals
+const PETAL_GLOW = {
+  tulip: { strength: 2.8 },
+  poppy: { strength: 3.1 },
+  sakura: { strength: 3.0, tint: 0xffd9c4 },
+  rose: { strength: 2.7 },
+  sunflower: { strength: 3.0 },
+  peony: { strength: 1.8 },
+  lotus: { strength: 1.8 },
+  daisy: { strength: 1.6 },
+  marigold: { strength: 1.6 },
+  dahlia: { strength: 1.6 },
+  // Paler tint so the warmth does not grey out blue petals
+  bluebell: { strength: 1.6, tint: 0xffeedd },
+  lavender: { strength: 1.2, tint: 0xffeedd },
+};
+
 // Flower beds are split into square cells so the GPU can skip those outside the view
 const FLOWER_CELL_SIZE = 30;
 
 // Walk mode keeps visitors just outside the fountain plinth (radius 5.75)
 const FOUNTAIN_WALK_RADIUS = 6.3;
 
+// Flowers this close to a lagoon show up in its reflection
+const LAGOON_SHORE_WIDTH = 5;
+
 const AERIAL_ORBIT_RADIUS = 14;
 const AERIAL_ORBIT_HEIGHT = 128;
 
+const LAGOON_WATER_HEIGHT = 0.042;
+const LAGOON_BED_HEIGHT = 0.018;
+const POOL_WATER_HEIGHT = 0.72;
+
 export const QUALITY_PRESETS = {
-  ultra: { label: 'Ultra', dprCap: 2.0, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
-  balanced: { label: 'Balanced', dprCap: 1.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
-  smooth: { label: 'Smooth', dprCap: 1.0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
+  ultra: { label: 'Ultra', dprCap: 2.0, reflectionScale: 0.75, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
+  balanced: { label: 'Balanced', dprCap: 1.5, reflectionScale: 0.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
+  smooth: { label: 'Smooth', dprCap: 1.0, reflectionScale: 0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
 };
 
 export class FloraParkScene {
@@ -317,6 +378,25 @@ export class FloraParkScene {
       uWindStrength: { value: 1.0 },
     };
 
+    // Shared by every translucent petal and leaf; setMood() keeps them on the sun
+    this.sunUniforms = {
+      uSunDirection: { value: new THREE.Vector3(...LIGHTING_MOODS.golden.sunPos).normalize() },
+      uSunRadiance: { value: new THREE.Color(LIGHTING_MOODS.golden.sunColor) },
+    };
+
+    this.rimUniforms = {
+      uRimColor: { value: new THREE.Color(0x000000) },
+      uRimTint: { value: new THREE.Color(0xffffff) },
+    };
+
+    this.glintUniforms = createGlintUniforms(this.sunUniforms, this.windUniforms.uTime);
+    this.fountainLensMat = new THREE.MeshStandardMaterial({
+      color: 0x0b3c46,
+      emissive: 0x6de3ff,
+      emissiveIntensity: 0.5,
+      roughness: 0.3,
+    });
+
     // Camera animation state
     this.navMode = 'orbit';
     this.aerialIdleRotate = true;
@@ -340,12 +420,14 @@ export class FloraParkScene {
     this._tmpForward = new THREE.Vector3();
     this._tmpRight = new THREE.Vector3();
     this._tmpMove = new THREE.Vector3();
+    this._fogColor = new THREE.Color();
     this._tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
     // Animated references
     this.butterflies = [];
     this.waterMeshes = [];
     this.waterTex = null;
+    this.reflections = [];
     this.fountainJets = [];
     this.fountainMist = null;
     this.fountainJetTex = null;
@@ -358,6 +440,7 @@ export class FloraParkScene {
     this.flowerInstancedEntries = [];
     this.lanternBulbMats = [];
     this.lanternLights = [];
+    this.lanternPositions = [];
     this.clouds = [];
     this.cloudMat = null;
     this.particles = null;
@@ -393,16 +476,42 @@ export class FloraParkScene {
     this._buildLanterns();
     this._buildTrees();
     this._buildAllFlowers();
+    this._buildHeroFlowers();
     this._buildButterflies();
     this._buildFloatingParticles();
 
+    this._buildAtmosphere();
+
     batchStaticScenery(this.scene, {
       exclude: [...this.butterflies, ...this.clouds].map((o) => o.group),
-      keepMaterials: this.lanternBulbMats,
+      keepMaterials: [...this.lanternBulbMats, this.fountainLensMat],
+    });
+
+    const emissive = new Set([...this.lanternBulbMats, this.fountainLensMat]);
+    const flowers = new Set([
+      ...this.flowerInstancedEntries.flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh]),
+      ...this.heroFlowers.meshes,
+    ]);
+    const lotus = new Set(
+      this.flowerInstancedEntries
+        .filter((e) => e.id === 'lotus')
+        .flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh])
+    );
+    this.bloom = new SelectiveBloom(this.renderer, this.scene, {
+      isEmitter: (o) =>
+        emissive.has(o.material) ||
+        o.userData.isGlint ||
+        (o === this.particles && this.currentMood === 'twilight'),
+      // Lotus blooms and pads stay as occluders: glints lie right underneath them
+      ignore: (o) => flowers.has(o) && !lotus.has(o),
+      lampMaterials: [...emissive],
     });
 
     // Apply initial lighting mood & bake sky reflection environment map
     this.setMood('golden');
+    // Compile every shader now, so walking up to a hero flower never stalls a frame
+    this.renderer.compile(this.scene, this.camera);
+    this.heroFlowers.warmUp(() => this.renderer.render(this.scene, this.camera));
 
     this._bindEvents();
     this._animate = this._animate.bind(this);
@@ -461,6 +570,7 @@ export class FloraParkScene {
       uHorizonColor: { value: new THREE.Color(LIGHTING_MOODS.golden.horizon) },
       uSunDir: { value: new THREE.Vector3(96, 32, 50).normalize() },
       uSunColor: { value: new THREE.Color(LIGHTING_MOODS.golden.sunColor) },
+      uLinearOutput: { value: 0 },
     };
 
     const skyMat = new THREE.ShaderMaterial({
@@ -480,7 +590,19 @@ export class FloraParkScene {
         uniform vec3 uHorizonColor;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
+        uniform float uLinearOutput;
         varying vec3 vWorldPos;
+
+        // The sky skips tone mapping, so ease values above the knee toward a ceiling instead of
+        // letting the sun and its halo clip. Darker sky colors are left unchanged.
+        // The ceiling stays just under white so the disc keeps its tint.
+        vec3 shoulder(vec3 c) {
+          const float KNEE = 0.75;
+          const float RANGE = 0.975 - KNEE;
+          vec3 over = max(c - KNEE, 0.0);
+          return min(c, vec3(KNEE)) + RANGE * (1.0 - exp(-over / (1.0 - KNEE)));
+        }
+
         void main() {
           vec3 dir = normalize(vWorldPos);
           float h = clamp(dir.y, 0.0, 1.0);
@@ -488,7 +610,9 @@ export class FloraParkScene {
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
           float halo = pow(sunDot, 10.0) * 0.36;
           float disc = smoothstep(0.9968, 0.9993, sunDot) * 1.45;
-          col += uSunColor * (halo + disc);
+          col = shoulder(col + uSunColor * (halo + disc));
+          // These are display colors; reflections are stored as linear light
+          col = mix(col, pow(col, vec3(2.2)), uLinearOutput);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -772,6 +896,12 @@ export class FloraParkScene {
       roughness: 0.68,
     });
 
+    const lagoonSurfaces = [];
+    const bedMat = attachLagoonBedCaustics(
+      new THREE.MeshStandardMaterial({ color: 0x6fb8aa, roughness: 0.92, metalness: 0.0 }),
+      this.windUniforms.uTime,
+      LAGOON_ARCS
+    );
     LAGOON_ARCS.forEach((arc) => {
       const shape = new THREE.Shape();
       const segs = 40;
@@ -795,10 +925,19 @@ export class FloraParkScene {
 
       const water = new THREE.Mesh(new THREE.ShapeGeometry(shape), waterMat);
       water.rotation.x = -Math.PI / 2;
-      water.position.y = 0.042;
+      water.position.y = LAGOON_WATER_HEIGHT;
       water.receiveShadow = true;
       this.scene.add(water);
       this.waterMeshes.push(water);
+      lagoonSurfaces.push(water);
+      this.scene.add(createWaterGlints(water, this.glintUniforms));
+
+      // Shallow bed just above the lawn, so there is something to see through the water
+      const bed = new THREE.Mesh(water.geometry, bedMat);
+      bed.rotation.x = -Math.PI / 2;
+      bed.position.y = LAGOON_BED_HEIGHT;
+      bed.receiveShadow = true;
+      this.scene.add(bed);
 
       // Shoreline boulders
       const rockGeo = new THREE.DodecahedronGeometry(0.62, 0);
@@ -858,6 +997,25 @@ export class FloraParkScene {
 
       this.scene.add(bridge);
     });
+
+    // Both lagoons lie at the same level, so they share one mirror image
+    const reflection = new PlanarReflection({
+      height: LAGOON_WATER_HEIGHT,
+      surfaces: lagoonSurfaces,
+      hideFromMirror: (hide) => this._hideFlowers(hide, (entry) => !entry.nearLagoon),
+    });
+    attachReflection(waterMat, reflection, this.windUniforms.uTime);
+    attachShallowClarity(waterMat, LAGOON_ARCS);
+    this.reflections.push(reflection);
+  }
+
+  _hideFlowers(hide, shouldHide) {
+    for (const entry of this.flowerInstancedEntries) {
+      if (!shouldHide(entry)) continue;
+      hide(entry.petalMesh);
+      hide(entry.centerMesh);
+      hide(entry.stemMesh);
+    }
   }
 
   _createWaterJetTexture() {
@@ -957,11 +1115,11 @@ export class FloraParkScene {
       metalness: 0.88,
       envMapIntensity: 1.35,
     });
-    const poolFloorMat = new THREE.MeshStandardMaterial({
-      color: 0x1d5f6e,
-      roughness: 0.65,
-      metalness: 0.08,
-    });
+    attachRimLight(brassMat, this.rimUniforms, 1.2);
+    const poolFloorMat = attachTiledCausticFloor(
+      new THREE.MeshStandardMaterial({ color: 0x2a8c99, roughness: 0.65, metalness: 0.08 }),
+      this.windUniforms.uTime
+    );
     // Custom GLSL animated fountain basin water shader (real caustics + Fresnel sky reflection + multi-point splash ripples!)
     this.fountainWaterUniforms = {
       uTime: { value: 0 },
@@ -971,8 +1129,7 @@ export class FloraParkScene {
       uFoamColor: { value: new THREE.Color(0xeefaff) },
     };
 
-    const basinWaterMat = new THREE.ShaderMaterial({
-      uniforms: this.fountainWaterUniforms,
+    const basinWaterShader = {
       transparent: true,
       depthWrite: false,
       vertexShader: `
@@ -993,6 +1150,10 @@ export class FloraParkScene {
         uniform vec3 uFoamColor;
         varying vec2 vUv;
         varying vec3 vWorldPos;
+
+        #ifdef USE_PLANAR_REFLECTION
+        ${REFLECTION_PARS_FRAGMENT}
+        #endif
 
         float wave(vec2 p, float t) {
           float w = sin(p.x * 5.2 + t * 2.1) * cos(p.y * 4.8 - t * 1.7);
@@ -1022,15 +1183,29 @@ export class FloraParkScene {
           vec3 baseCol = mix(uDeepColor, uShallowColor, smoothstep(0.05, 0.88, dist) * 0.72 + caust * 0.14);
           vec3 col = mix(baseCol, uSkyColor, clamp(fresnel * 0.72 + 0.12, 0.0, 0.85));
 
+          #ifdef USE_PLANAR_REFLECTION
+          vec3 mirrored = sampleReflection(vWorldPos, normal.xz * vec2(0.05, 0.08));
+          // This shader writes display colors directly, so convert the mirror image to match
+          #ifdef TONE_MAPPING
+          mirrored = toneMapping(mirrored);
+          #endif
+          mirrored = linearToOutputTexel(vec4(mirrored, 1.0)).rgb;
+          col = mix(col, mirrored, reflectionAmount(viewDir.y));
+          #endif
+
           // Subtle shimmering sunlit caustics + white splash foam crest at landing ring
           float sparkle = pow(max(caust * 0.5 + 0.5, 0.0), 6.0) * 0.28;
           float splashFoam = smoothstep(0.09, 0.0, abs(dist - 0.79)) * (0.45 + 0.35 * sin(uTime * 6.0 + local.x * 16.0));
           col = mix(col, uFoamColor, clamp(sparkle + splashFoam * 0.55, 0.0, 0.82));
 
-          gl_FragColor = vec4(col, mix(0.76, 0.94, fresnel * 0.5 + splashFoam * 0.35));
+          // Clear when seen from above so the tiled floor shows, solid at grazing angles
+          float facing = clamp(viewDir.y, 0.0, 1.0);
+          float alpha = mix(0.86, 0.42, smoothstep(0.12, 0.65, facing)) + splashFoam * 0.3;
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
         }
       `,
-    });
+    };
+    const basinWaterMat = new THREE.ShaderMaterial({ ...basinWaterShader, uniforms: this.fountainWaterUniforms });
 
     // 1. Stepped circular marble plinth flush on the plaza
     const plinth = new THREE.Mesh(new THREE.CylinderGeometry(5.55, 5.75, 0.16, 64), marbleTrim);
@@ -1078,12 +1253,29 @@ export class FloraParkScene {
     poolFloor.receiveShadow = true;
     fountain.add(poolFloor);
 
-    const poolWater = new THREE.Mesh(new THREE.CircleGeometry(4.44, 56), basinWaterMat);
+    const poolWater = new THREE.Mesh(new THREE.CircleGeometry(4.44, 56));
     poolWater.rotation.x = -Math.PI / 2;
-    poolWater.position.y = 0.72;
+    poolWater.position.y = POOL_WATER_HEIGHT;
     poolWater.receiveShadow = true;
     fountain.add(poolWater);
     this.waterMeshes.push(poolWater);
+    fountain.add(createWaterGlints(poolWater, this.glintUniforms));
+
+    const poolReflection = new PlanarReflection({
+      height: POOL_WATER_HEIGHT,
+      surfaces: [poolWater],
+      // The raised basin rim blocks every flower bed from the pool's point of view
+      hideFromMirror: (hide) => {
+        this._hideFlowers(hide, () => true);
+        this.heroFlowers?.meshes.forEach(hide);
+      },
+    });
+    poolWater.material = new THREE.ShaderMaterial({
+      ...basinWaterShader,
+      defines: { USE_PLANAR_REFLECTION: '' },
+      uniforms: { ...this.fountainWaterUniforms, ...poolReflection.uniforms },
+    });
+    this.reflections.push(poolReflection);
 
     // 3. Sculpted 3-tier central marble column & recessed bowls (LatheGeometry!)
     const columnProfile = [
@@ -1612,6 +1804,12 @@ export class FloraParkScene {
       uLight.position.set(Math.cos(a) * 2.8, 1.1, Math.sin(a) * 2.8);
       fountain.add(uLight);
       this.fountainGlowLights.push(uLight);
+
+      // The visible lamp on the basin floor that this light comes from
+      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 8), this.fountainLensMat);
+      lens.position.set(uLight.position.x, 0.27, uLight.position.z);
+      lens.scale.y = 0.45;
+      fountain.add(lens);
     }
   }
 
@@ -1801,7 +1999,7 @@ export class FloraParkScene {
           color: palette[f % palette.length],
           map: this._rosePetalTex,
           normalMap: this._petalNormalTex,
-          normalScale: new THREE.Vector2(0.85, 0.85),
+          normalScale: new THREE.Vector2(0.4, 0.4),
           roughness: 0.46,
           side: THREE.DoubleSide,
         });
@@ -1851,6 +2049,10 @@ export class FloraParkScene {
       roughness: 0.88,
     });
 
+    // Gate marble only; these materials are not used elsewhere
+    attachRimLight(marbleMat, this.rimUniforms, 1.2);
+    attachRimLight(trimMat, this.rimUniforms, 1.2);
+
     // High-detail 512px alpha-cutout botanical ivy leaf cluster material
     const ivyTex = createIvyLeafClusterTexture();
     const ivyMat = new THREE.MeshStandardMaterial({
@@ -1861,6 +2063,8 @@ export class FloraParkScene {
       envMapIntensity: 0.65,
       side: THREE.DoubleSide,
     });
+    attachBacklitGlow(ivyMat, this.sunUniforms, { strength: 4.2, tint: 0xf2ff8c, baseThickness: 1.0 });
+    ivyMat.userData.batchSafeShader = true;
 
     // Gently curved 3D ivy spray card geometry (much richer than flat planes or rocky blobs!)
     const ivyCardGeo = new THREE.PlaneGeometry(0.68, 0.68, 3, 3);
@@ -1890,7 +2094,7 @@ export class FloraParkScene {
         color: colorHex,
         map: this._rosePetalTex,
         normalMap: this._petalNormalTex,
-        normalScale: new THREE.Vector2(0.85, 0.85),
+        normalScale: new THREE.Vector2(0.4, 0.4),
         roughness: 0.46,
         side: THREE.DoubleSide,
       });
@@ -2089,6 +2293,8 @@ export class FloraParkScene {
       const lGlobe = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), lanternBulbMat);
       lGlobe.position.set(0, archCenterY + 1.64, 0);
       group.add(lGlobe);
+      // The globe hangs on the gate's center line, so rotation does not move it
+      this.lanternPositions.push(new THREE.Vector3(x, lGlobe.position.y, z));
 
       // Exact torus-surface-wrapping woody vines (ZERO clipping through the marble arch!)
       const buildWrappedArchVine = (wrapPhase, turns, tubeR) => {
@@ -2270,6 +2476,7 @@ export class FloraParkScene {
 
         const globe = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), bulbMat);
         globe.position.set(x, 3.18, z);
+        this.lanternPositions.push(globe.position.clone());
         this.scene.add(globe);
 
         if (i % lightEvery === 0 && this.lanternLights.length < 8) {
@@ -2366,11 +2573,47 @@ export class FloraParkScene {
     }
   }
 
+  _createPetalMaterial(spec, map, { vertexColors = false } = {}) {
+    const material = attachWindShader(
+      new THREE.MeshStandardMaterial({
+        map,
+        vertexColors,
+        normalMap: this._petalNormalTex,
+        normalScale: new THREE.Vector2(0.4, 0.4),
+        roughness: 0.48,
+        metalness: 0.03,
+        envMapIntensity: 0.72,
+        side: THREE.DoubleSide,
+      }),
+      this.windUniforms,
+      spec.wind
+    );
+    attachBacklitGlow(material, this.sunUniforms, PETAL_GLOW[spec.id]);
+    attachRimLight(material, this.rimUniforms, 0.45);
+    return material;
+  }
+
+  /** Detailed models for the flowers closest to the camera. */
+  _buildHeroFlowers() {
+    this.heroFlowers = new HeroFlowers(this.scene, this.flowerInstancedEntries, (id) => {
+      const spec = this.speciesLib[id];
+      return {
+        petal: this._createPetalMaterial(spec, this._petalTexCache[spec.petalStyle], { vertexColors: true }),
+        center: attachWindShader(
+          new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }),
+          this.windUniforms,
+          spec.wind
+        ),
+      };
+    });
+  }
+
   _buildAllFlowers() {
     this.parkData = generateParkFlowers();
 
     const normalTex = this._petalNormalTex;
-    const petalTexCache = { rose: this._rosePetalTex };
+    // Kept so hero flowers reuse the same textures
+    const petalTexCache = (this._petalTexCache = { rose: this._rosePetalTex });
     const getPetalTex = (style) => {
       if (!petalTexCache[style]) {
         petalTexCache[style] = createPetalTexture(style);
@@ -2388,19 +2631,7 @@ export class FloraParkScene {
 
       const count = list.length;
 
-      const petalMat = attachWindShader(
-        new THREE.MeshStandardMaterial({
-          map: getPetalTex(spec.petalStyle),
-          normalMap: normalTex,
-          normalScale: new THREE.Vector2(0.88, 0.88),
-          roughness: 0.48,
-          metalness: 0.03,
-          envMapIntensity: 0.72,
-          side: THREE.DoubleSide,
-        }),
-        this.windUniforms,
-        spec.wind
-      );
+      const petalMat = this._createPetalMaterial(spec, getPetalTex(spec.petalStyle));
 
       const centerMat = attachWindShader(
         new THREE.MeshStandardMaterial({
@@ -2422,6 +2653,9 @@ export class FloraParkScene {
         this.windUniforms,
         spec.wind
       );
+
+      // The lotus "stem" mesh is its floating lily pad
+      if (id === 'lotus') attachRimLight(stemMat, this.rimUniforms, 0.4);
 
       const cells = new Map();
       list.forEach((flower, speciesIndex) => {
@@ -2486,6 +2720,7 @@ export class FloraParkScene {
           centerMesh,
           stemMesh,
           heliotropism: heliotropismMap[spec.id] ?? 0,
+          nearLagoon: cellList.some((f) => isInsideLagoon(f.x, f.z, LAGOON_SHORE_WIDTH)),
         });
       }
 
@@ -2635,6 +2870,20 @@ export class FloraParkScene {
     this.scene.add(this.particles);
   }
 
+  _buildAtmosphere() {
+    this.groundMist = createGroundMist({
+      fogColor: this.scene.fog.color,
+      uTime: this.windUniforms.uTime,
+      lagoons: LAGOON_ARCS,
+    });
+    this.haloFogDensity = { value: this.scene.fog.density };
+    this.lampHalos = createLampHalos(this.lanternPositions, {
+      fogDensity: this.haloFogDensity,
+      uLinearOutput: this.skyUniforms.uLinearOutput,
+    });
+    this.scene.add(this.groundMist.group, this.lampHalos.mesh);
+  }
+
   setQuality(key) {
     const q = QUALITY_PRESETS[key];
     if (!q) return;
@@ -2648,7 +2897,14 @@ export class FloraParkScene {
       this.sunLight.shadow.mapSize.set(q.shadowSize, q.shadowSize);
     }
     this.renderer.shadowMap.needsUpdate = true;
+    this.reflections.forEach((r) => {
+      r.resolutionScale = q.reflectionScale;
+    });
     if (this.particles) this.particles.visible = q.particlesVisible;
+    this.bloom.enabled = q.particlesVisible;
+    if (!q.particlesVisible) this.heroFlowers.release();
+    this.heroFlowers.enabled = q.particlesVisible;
+    this.groundMist.group.visible = q.particlesVisible;
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
     if (this.fountainDroplets) this.fountainDroplets.visible = q.particlesVisible;
   }
@@ -2776,10 +3032,21 @@ export class FloraParkScene {
 
     this.scene.fog.color.setHex(mood.fogColor);
     this.scene.fog.density = mood.fogDensity;
+    this.groundMist.uniforms.uMistOpacity.value = mood.mistOpacity;
+    this.haloFogDensity.value = mood.fogDensity;
+    this.lampHalos.uniforms.uHaloStrength.value = mood.haloStrength;
+    this.lampHalos.mesh.visible = mood.haloStrength > 0;
+    this.fountainLensMat.emissiveIntensity = mood.lensGlow;
+    this.glintUniforms.uGlintStrength.value = mood.glintStrength;
+    this.bloom.pass.strength = mood.bloomStrength;
 
     this.sunLight.color.setHex(mood.sunColor);
     this.sunLight.intensity = mood.sunIntensity;
     this.sunLight.position.set(...mood.sunPos);
+    this.sunUniforms.uSunDirection.value.set(...mood.sunPos).normalize();
+    this.sunUniforms.uSunRadiance.value.setHex(mood.sunColor).multiplyScalar(mood.sunIntensity);
+    this.rimUniforms.uRimColor.value.setHex(mood.rimColor).multiplyScalar(mood.rimIntensity);
+    this.rimUniforms.uRimTint.value.setHex(mood.rimColor);
 
     this.hemiLight.color.setHex(mood.hemiSky);
     this.hemiLight.groundColor.setHex(mood.hemiGround);
@@ -2834,6 +3101,8 @@ export class FloraParkScene {
     }
 
     this._updateEnvMap(mood);
+    // Heliotropism rewrites flower transforms, so hand every flower back first
+    this.heroFlowers.release();
     this._updateFlowerHeliotropism(moodKey, mood.sunPos);
 
     if (this.callbacks.onMoodChange) {
@@ -3126,7 +3395,27 @@ export class FloraParkScene {
       this.controls.update();
     }
 
+    this._renderFrame();
+  }
+
+  _renderFrame() {
+    this.heroFlowers.update(this.camera);
+
+    // Fog and sky are authored as display colors, but mirror images hold linear light
+    const { fog } = this.scene;
+    this._fogColor.copy(fog.color);
+    fog.color.convertSRGBToLinear();
+    this.skyUniforms.uLinearOutput.value = 1;
+    // Screen blending needs colors up to 1; mirror images can exceed that
+    this.lampHalos.setScreenBlend(false);
+
+    this.reflections.forEach((r) => r.update(this.renderer, this.scene, this.camera));
+
+    fog.color.copy(this._fogColor);
+    this.skyUniforms.uLinearOutput.value = 0;
+    this.lampHalos.setScreenBlend(true);
     this.renderer.render(this.scene, this.camera);
+    this.bloom.render(this.camera);
   }
 
   dispose() {
@@ -3139,6 +3428,8 @@ export class FloraParkScene {
     window.removeEventListener('pointerup', this._onPointerUp);
     if (this.envRenderTarget) this.envRenderTarget.dispose();
     this.pmrem.dispose();
+    this.reflections.forEach((r) => r.dispose());
+    this.bloom.dispose();
     this.controls.dispose();
     this.renderer.dispose();
   }

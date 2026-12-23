@@ -14,6 +14,7 @@ function buildCurvedPetal({
   tipRoundness = 0.8,
   baseTaper = 0.2,
   notch = 0,
+  blunt = 0, // 0 = pointed tip, 1 = broad rounded tip
   segsU = 3,
   segsV = 3,
 } = {}) {
@@ -35,12 +36,16 @@ function buildCurvedPetal({
       (1 - baseTaper) * (fullness * (0.75 + 0.25 * tipRoundness)) +
       (tipRoundness > 0.7 ? 0.08 * sinV * roundedTip : 0);
 
-    const x = s * width * 0.5 * Math.max(0.06, widthProfile);
+    // Rounded petals stay broad at the tip instead of closing to a point
+    const tipWidth = blunt * 0.78 * THREE.MathUtils.smoothstep(v, 0.45, 1);
+    const x = s * width * 0.5 * Math.max(0.06, widthProfile, tipWidth);
 
     // Optional delicate heart-shaped notch at tip (for Sakura / Rose / Peony)
     const notchDip =
       notch > 0 ? Math.pow(v, 5) * Math.max(0, 1 - Math.abs(s) * 2.2) * notch : 0;
-    const z = v * length - notchDip;
+    // Pulling the corners of the tip back turns a straight end into an arc
+    const tipArc = blunt * Math.pow(v, 4) * s * s * length * 0.2;
+    const z = v * length - notchDip - tipArc;
 
     // Natural upward-then-relaxed arch + smooth concave cupping across width
     const archY = Math.sin(v * Math.PI * 0.9) * arch - Math.pow(v, 2.5) * arch * 0.38;
@@ -129,9 +134,8 @@ function tiltFlowerHead(geom, pivotY, tiltRad) {
   if (!tiltRad) return geom;
   const g = geom.clone();
   g.translate(0, -pivotY, 0);
-  g.rotateX(tiltRad);
+  g.rotateX(tiltRad); // rotates the smooth normals too, so they are not recomputed
   g.translate(0, pivotY, 0);
-  g.computeVertexNormals();
   g.computeBoundingSphere();
   return g;
 }
@@ -190,19 +194,20 @@ export function createFlowerSpeciesLibrary() {
       const p = buildCurvedPetal({
         width: outer ? 0.24 : 0.21,
         length: outer ? 0.38 : 0.35,
-        cupDepth: 0.095,
-        arch: outer ? 0.06 : 0.045,
+        cupDepth: 0.1,
+        arch: outer ? -0.075 : -0.055, // negative: bellies outward, tips curl in
         tipRoundness: 0.78,
+        blunt: 0.85,
         baseTaper: 0.28,
         segsU: 3,
         segsV: 3,
       });
       petalParts.push(
         place(p, {
-          tx: Math.sin((i / 6) * Math.PI * 2) * (outer ? 0.025 : 0.015),
+          tx: Math.sin((i / 6) * Math.PI * 2) * (outer ? 0.062 : 0.03),
           ty: h,
-          tz: Math.cos((i / 6) * Math.PI * 2) * (outer ? 0.025 : 0.015),
-          rx: outer ? -1.08 : -1.24,
+          tz: Math.cos((i / 6) * Math.PI * 2) * (outer ? 0.062 : 0.03),
+          rx: outer ? -1.34 : -1.38,
           ry: (i / 6) * Math.PI * 2,
         })
       );
@@ -243,6 +248,7 @@ export function createFlowerSpeciesLibrary() {
           cupDepth: ring.cup,
           arch: 0.045,
           tipRoundness: 0.95,
+          blunt: 1,
           baseTaper: 0.3,
           segsU: 3,
           segsV: 2,
@@ -357,6 +363,7 @@ export function createFlowerSpeciesLibrary() {
         cupDepth: 0.018,
         arch: 0.032,
         tipRoundness: 0.85,
+        blunt: 0.7,
         baseTaper: 0.26,
         segsU: 2,
         segsV: 2,
@@ -456,9 +463,11 @@ export function createFlowerSpeciesLibrary() {
         arch: 0.04,
         tipRoundness: 0.96,
         baseTaper: 0.22,
-        notch: 0.065,
-        segsU: 3,
-        segsV: 3,
+        notch: 0.042,
+        blunt: 0.95,
+        // A middle column of vertices lets the notch show (16 triangles, was 18)
+        segsU: 4,
+        segsV: 2,
       });
       petalParts.push(place(p, { ty: h, rx: -0.3, ry: a }));
     }
@@ -492,6 +501,7 @@ export function createFlowerSpeciesLibrary() {
         cupDepth: 0.078,
         arch: 0.055,
         tipRoundness: 1.0,
+        blunt: 1,
         baseTaper: 0.22,
         segsU: 3,
         segsV: 3,
@@ -622,6 +632,7 @@ export function createFlowerSpeciesLibrary() {
           cupDepth: 0.062,
           arch: 0.045,
           tipRoundness: 0.96,
+          blunt: 0.9,
           baseTaper: 0.32,
           segsU: 2,
           segsV: 2,
@@ -660,6 +671,7 @@ export function createFlowerSpeciesLibrary() {
         cupDepth: isStandard ? 0.055 : 0.045,
         arch: isStandard ? 0.07 : 0.09,
         tipRoundness: 0.72,
+        blunt: 0.75,
         baseTaper: 0.22,
         segsU: 2,
         segsV: 3,
@@ -708,6 +720,7 @@ export function createFlowerSpeciesLibrary() {
           cupDepth: 0.06,
           arch: 0.05,
           tipRoundness: 0.95,
+          blunt: 1,
           baseTaper: 0.28,
           notch: 0.03,
           segsU: 3,
