@@ -24,6 +24,8 @@ import { SelectiveBloom } from './bloom.js';
 import { createGlintUniforms, createWaterGlints } from './waterGlints.js';
 import { createGroundMist, createLampHalos } from './atmosphere.js';
 import { attachRimLight } from './rimLight.js';
+import { Butterflies } from './butterflies.js';
+import { createFireflies } from './fireflies.js';
 import { HeroFlowers } from './heroFlowers.js';
 import { attachBacklitGlow } from './translucency.js';
 import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
@@ -195,6 +197,7 @@ const LIGHTING_MOODS = {
     lensGlow: 0,
     glintStrength: 0.7,
     bloomStrength: 0.7,
+    fireflyStrength: 0,
     particleColor: 0xfff8df,
     particleOpacity: 0.52,
     waterColor: 0x2e9aab,
@@ -224,6 +227,7 @@ const LIGHTING_MOODS = {
     lensGlow: 0.5,
     glintStrength: 0.8,
     bloomStrength: 0.75,
+    fireflyStrength: 0,
     particleColor: 0xffdf8e,
     particleOpacity: 0.75,
     waterColor: 0x2c8599,
@@ -253,6 +257,7 @@ const LIGHTING_MOODS = {
     lensGlow: 1.6,
     glintStrength: 0.8,
     bloomStrength: 0.85,
+    fireflyStrength: 0.45,
     particleColor: 0xffc6b5,
     particleOpacity: 0.82,
     waterColor: 0x2d6482,
@@ -282,6 +287,7 @@ const LIGHTING_MOODS = {
     lensGlow: 3.0,
     glintStrength: 1.6,
     bloomStrength: 1.0,
+    fireflyStrength: 1,
     particleColor: 0xffe680,
     particleOpacity: 0.96,
     waterColor: 0x163954,
@@ -424,7 +430,8 @@ export class FloraParkScene {
     this._tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
     // Animated references
-    this.butterflies = [];
+    this.butterflies = null;
+    this.fireflies = null;
     this.waterMeshes = [];
     this.waterTex = null;
     this.reflections = [];
@@ -481,9 +488,10 @@ export class FloraParkScene {
     this._buildFloatingParticles();
 
     this._buildAtmosphere();
+    this._buildFireflies();
 
     batchStaticScenery(this.scene, {
-      exclude: [...this.butterflies, ...this.clouds].map((o) => o.group),
+      exclude: this.clouds.map((o) => o.group),
       keepMaterials: [...this.lanternBulbMats, this.fountainLensMat],
     });
 
@@ -491,6 +499,7 @@ export class FloraParkScene {
     const flowers = new Set([
       ...this.flowerInstancedEntries.flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh]),
       ...this.heroFlowers.meshes,
+      ...this.butterflies.meshes, // too small to hide a light
     ]);
     const lotus = new Set(
       this.flowerInstancedEntries
@@ -501,7 +510,7 @@ export class FloraParkScene {
       isEmitter: (o) =>
         emissive.has(o.material) ||
         o.userData.isGlint ||
-        (o === this.particles && this.currentMood === 'twilight'),
+        o === this.fireflies.points,
       // Lotus blooms and pads stay as occluders: glints lie right underneath them
       ignore: (o) => flowers.has(o) && !lotus.has(o),
       lampMaterials: [...emissive],
@@ -2807,38 +2816,28 @@ export class FloraParkScene {
     }
   }
 
-  _buildButterflies() {
-    const colors = [0xffb703, 0xff5c8a, 0x4cc9f0, 0xffffff, 0xff8fab, 0xffd166];
-    const wingGeo = new THREE.PlaneGeometry(0.24, 0.16);
-    wingGeo.translate(0.12, 0, 0);
-
-    for (let i = 0; i < 42; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: colors[i % colors.length],
-        side: THREE.DoubleSide,
-      });
-      const group = new THREE.Group();
-      const left = new THREE.Mesh(wingGeo, mat);
-      const right = new THREE.Mesh(wingGeo, mat);
-      right.scale.x = -1;
-      group.add(left, right);
-
-      const angle = (i / 42) * Math.PI * 2;
-      const radius = 14 + (i % 7) * 6.5;
-      group.position.set(Math.cos(angle) * radius, 1.8 + (i % 4) * 0.65, Math.sin(angle) * radius);
-
-      this.scene.add(group);
-      this.butterflies.push({
-        group,
-        left,
-        right,
-        radius,
-        angle,
-        speed: 0.08 + (i % 5) * 0.02,
-        bobOffset: i * 1.3,
-        flapSpeed: 12 + (i % 4) * 2.5,
-      });
+  /** Head positions of the park's flowers, for butterflies and fireflies. */
+  _flowerHeads() {
+    if (!this._heads) {
+      const heights = { tulip: 0.86, rose: 0.9, sunflower: 1.34, daisy: 0.62, lotus: 0.24, sakura: 0.74, poppy: 0.72, lavender: 1.08, dahlia: 0.86, marigold: 0.66, bluebell: 0.8, peony: 0.86 };
+      this._heads = Object.entries(this.parkData.buckets).flatMap(([id, list]) =>
+        list.map((f) => new THREE.Vector3(f.x, f.y + heights[id] * f.scale, f.z))
+      );
     }
+    return this._heads;
+  }
+
+  _buildButterflies() {
+    this.butterflies = new Butterflies(this.scene, this._flowerHeads());
+  }
+
+  _buildFireflies() {
+    this.fireflies = createFireflies(this._flowerHeads(), {
+      uTime: this.windUniforms.uTime,
+      uLinearOutput: this.skyUniforms.uLinearOutput,
+      fogDensity: this.haloFogDensity,
+    });
+    this.scene.add(this.fireflies.points);
   }
 
   _buildFloatingParticles() {
@@ -2900,11 +2899,12 @@ export class FloraParkScene {
     this.reflections.forEach((r) => {
       r.resolutionScale = q.reflectionScale;
     });
-    if (this.particles) this.particles.visible = q.particlesVisible;
+    if (this.particles) this.particles.visible = q.particlesVisible && this.currentMood !== 'twilight';
     this.bloom.enabled = q.particlesVisible;
     if (!q.particlesVisible) this.heroFlowers.release();
     this.heroFlowers.enabled = q.particlesVisible;
     this.groundMist.group.visible = q.particlesVisible;
+    this.fireflies.points.geometry.setDrawRange(0, q.particlesVisible ? Infinity : 300);
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
     if (this.fountainDroplets) this.fountainDroplets.visible = q.particlesVisible;
   }
@@ -3095,6 +3095,14 @@ export class FloraParkScene {
       this.cloudMat.opacity = mood.cloudOpacity;
     }
 
+    const fireflyStrength = mood.fireflyStrength;
+    this.fireflies.uniforms.uStrength.value = fireflyStrength;
+    this.fireflies.points.visible = fireflyStrength > 0;
+    // Butterflies sleep at night, and fireflies replace the drifting pollen
+    this.butterflies.asleep = moodKey === 'twilight';
+    this.butterflies.setDaylight(moodKey === 'twilight' ? 0.08 : moodKey === 'sunset' ? 0.6 : 1);
+    this.particles.visible = moodKey !== 'twilight' && this.currentQuality !== 'smooth';
+
     if (this.particleMat) {
       this.particleMat.color.setHex(mood.particleColor);
       this.particleMat.opacity = mood.particleOpacity;
@@ -3279,21 +3287,9 @@ export class FloraParkScene {
       c.group.position.z = Math.sin(c.angle) * c.dist;
     }
 
-    // Animated butterflies gliding gracefully over flowerbeds
-    for (const b of this.butterflies) {
-      b.angle += b.speed * dt;
-      const r = b.radius + Math.sin(elapsed * 0.7 + b.bobOffset) * 2.2;
-      const y = 1.65 + Math.sin(elapsed * 1.9 + b.bobOffset) * 0.55;
-      const nextA = b.angle + 0.08;
-      b.group.position.set(Math.cos(b.angle) * r, y, Math.sin(b.angle) * r);
-      b.group.lookAt(Math.cos(nextA) * r, y, Math.sin(nextA) * r);
+    this.butterflies.update(dt, elapsed, this.camera);
 
-      const flap = Math.sin(elapsed * b.flapSpeed + b.bobOffset) * 1.05;
-      b.left.rotation.z = flap;
-      b.right.rotation.z = -flap;
-    }
-
-    // Drifting golden pollen / sakura petals / fireflies
+    // Drifting golden pollen and sakura petals
     if (this.particles && this.particles.visible && this.particleBasePos) {
       const attr = this.particles.geometry.attributes.position;
       const arr = attr.array;
