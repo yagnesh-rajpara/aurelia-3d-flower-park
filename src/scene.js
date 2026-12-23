@@ -22,6 +22,7 @@ import {
 import { createFlowerSpeciesLibrary, attachWindShader } from './flowerGeometries.js';
 import { attachBacklitGlow } from './translucency.js';
 import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
+import { attachTiledCausticFloor, attachLagoonBedCaustics, attachShallowClarity } from './caustics.js';
 import { batchStaticScenery } from './staticBatching.js';
 import {
   PARK_METRICS,
@@ -286,6 +287,7 @@ const AERIAL_ORBIT_RADIUS = 14;
 const AERIAL_ORBIT_HEIGHT = 128;
 
 const LAGOON_WATER_HEIGHT = 0.042;
+const LAGOON_BED_HEIGHT = 0.018;
 const POOL_WATER_HEIGHT = 0.72;
 
 export const QUALITY_PRESETS = {
@@ -811,6 +813,11 @@ export class FloraParkScene {
     });
 
     const lagoonSurfaces = [];
+    const bedMat = attachLagoonBedCaustics(
+      new THREE.MeshStandardMaterial({ color: 0x6fb8aa, roughness: 0.92, metalness: 0.0 }),
+      this.windUniforms.uTime,
+      LAGOON_ARCS
+    );
     LAGOON_ARCS.forEach((arc) => {
       const shape = new THREE.Shape();
       const segs = 40;
@@ -839,6 +846,13 @@ export class FloraParkScene {
       this.scene.add(water);
       this.waterMeshes.push(water);
       lagoonSurfaces.push(water);
+
+      // Shallow bed just above the lawn, so there is something to see through the water
+      const bed = new THREE.Mesh(water.geometry, bedMat);
+      bed.rotation.x = -Math.PI / 2;
+      bed.position.y = LAGOON_BED_HEIGHT;
+      bed.receiveShadow = true;
+      this.scene.add(bed);
 
       // Shoreline boulders
       const rockGeo = new THREE.DodecahedronGeometry(0.62, 0);
@@ -906,6 +920,7 @@ export class FloraParkScene {
       hideFromMirror: (hide) => this._hideFlowers(hide, (entry) => !entry.nearLagoon),
     });
     attachReflection(waterMat, reflection, this.windUniforms.uTime);
+    attachShallowClarity(waterMat, LAGOON_ARCS);
     this.reflections.push(reflection);
   }
 
@@ -1015,11 +1030,10 @@ export class FloraParkScene {
       metalness: 0.88,
       envMapIntensity: 1.35,
     });
-    const poolFloorMat = new THREE.MeshStandardMaterial({
-      color: 0x1d5f6e,
-      roughness: 0.65,
-      metalness: 0.08,
-    });
+    const poolFloorMat = attachTiledCausticFloor(
+      new THREE.MeshStandardMaterial({ color: 0x2a8c99, roughness: 0.65, metalness: 0.08 }),
+      this.windUniforms.uTime
+    );
     // Custom GLSL animated fountain basin water shader (real caustics + Fresnel sky reflection + multi-point splash ripples!)
     this.fountainWaterUniforms = {
       uTime: { value: 0 },
@@ -1098,7 +1112,10 @@ export class FloraParkScene {
           float splashFoam = smoothstep(0.09, 0.0, abs(dist - 0.79)) * (0.45 + 0.35 * sin(uTime * 6.0 + local.x * 16.0));
           col = mix(col, uFoamColor, clamp(sparkle + splashFoam * 0.55, 0.0, 0.82));
 
-          gl_FragColor = vec4(col, mix(0.76, 0.94, fresnel * 0.5 + splashFoam * 0.35));
+          // Clear when seen from above so the tiled floor shows, solid at grazing angles
+          float facing = clamp(viewDir.y, 0.0, 1.0);
+          float alpha = mix(0.86, 0.42, smoothstep(0.12, 0.65, facing)) + splashFoam * 0.3;
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
         }
       `,
     };
