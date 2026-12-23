@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%232f6b3e'/%3E%3Ccircle cx='32' cy='20' r='9' fill='%23ff8fab'/%3E%3Ccircle cx='44' cy='29' r='9' fill='%23ff8fab'/%3E%3Ccircle cx='39' cy='43' r='9' fill='%23ff8fab'/%3E%3Ccircle cx='25' cy='43' r='9' fill='%23ff8fab'/%3E%3Ccircle cx='20' cy='29' r='9' fill='%23ff8fab'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23ffd166'/%3E%3C/svg%3E" />
+    <title>Aurelia — 23,000+ Flower 3D Botanical Park</title>
+    <meta
+      name="description"
+      content="Explore a breathtaking 3D botanical park featuring over 23,000 individually rendered, textured 3D flowers with aerial top-down views, cinematic camera fly-ins, and free exploration."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main class="viewport" aria-label="Interactive 3D Botanical Flower Park">
+      <!-- Live 3D WebGL Canvas Container -->
+      <div id="scene-container" class="scene-container" role="img" aria-label="A 3D botanical park with over 23,000 colorful textured flowers arranged around a marble fountain, stone promenades, blossom trees, and lotus lagoons."></div>
+
+      <!-- Subtle Loading Curtain -->
+      <div id="loading-overlay" class="loading-overlay">
+        <div class="loading-inner">
+          <div class="loading-bloom" aria-hidden="true"></div>
+          <h1 class="loading-title">Aurelia</h1>
+          <p class="loading-subtitle">Planting 23,000+ sculpted 3D flowers…</p>
+        </div>
+      </div>
+
+      <!-- Top Bar Overlay -->
+      <header id="hud-top" class="hud-top hud-layer">
+        <div class="brand-card">
+          <h1 class="brand-title">Aurelia</h1>
+          <div class="brand-meta">
+            <span id="flower-total" class="flower-count">23,000+</span>
+            <span class="brand-divider" aria-hidden="true">·</span>
+            <span>3D Botanical Park</span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <div class="mood-switch" role="group" aria-label="Lighting mood">
+            <button type="button" class="mood-btn" data-mood="morning" title="Spring Morning">Morning</button>
+            <button type="button" class="mood-btn active" data-mood="golden" title="Golden Hour">Golden</button>
+            <button type="button" class="mood-btn" data-mood="sunset" title="Rose Sunset">Sunset</button>
+            <button type="button" class="mood-btn" data-mood="twilight" title="Twilight Lanterns">Twilight</button>
+          </div>
+
+          <button type="button" id="designs-open-btn" class="glass-btn" title="Inspect all 12 3D flower designs up close">
+            <span>3D Designs</span>
+          </button>
+
+          <button type="button" id="guide-toggle-btn" class="glass-btn" aria-expanded="false" aria-controls="botanical-guide">
+            <span>Species Guide</span>
+            <span id="species-count-badge" class="badge-num">12</span>
+          </button>
+
+          <button type="button" id="hud-hide-btn" class="glass-btn icon-only" title="Toggle HUD (H)" aria-label="Toggle interface visibility">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Aerial Landing Prompt (smoothly fades out once user dives in) -->
+      <section id="aerial-hero" class="aerial-hero hud-layer" aria-label="Park introduction">
+        <p class="hero-caption">Aerial Overview · 12 Sculpted Species · Live Textures</p>
+        <div class="hero-cta-row">
+          <button type="button" id="enter-park-btn" class="cta-primary">
+            <span class="cta-play" aria-hidden="true">▶</span>
+            <span>Cinematic Fly-In</span>
+          </button>
+          <button type="button" id="walk-entry-btn" class="cta-secondary">Walk Park</button>
+        </div>
+      </section>
+
+      <!-- Active Cinematic / Exploration Hint -->
+      <div id="status-banner" class="status-banner hud-layer" aria-live="polite" hidden>
+        <span id="status-text"></span>
+      </div>
+
+      <!-- Collapsible Botanical Species Guide Drawer -->
+      <aside id="botanical-guide" class="guide-drawer hud-layer" aria-label="Botanical Species Guide" hidden>
+        <div class="guide-header">
+          <div>
+            <h2>Botanical Guide</h2>
+            <p class="guide-subtitle">Select any flower to fly straight to its garden bed</p>
+          </div>
+          <button type="button" id="guide-close-btn" class="close-btn" aria-label="Close species guide">×</button>
+        </div>
+
+        <div class="wind-control">
+          <label for="wind-slider">Gentle Breeze</label>
+          <input id="wind-slider" type="range" min="0" max="2.4" step="0.1" value="1.0" />
+          <span id="wind-value" class="wind-val">1.0×</span>
+        </div>
+
+        <div class="quality-row">
+          <span class="quality-label">Graphics</span>
+          <div class="quality-switch" role="group" aria-label="Graphics quality">
+            <button type="button" class="quality-btn" data-quality="smooth">Smooth</button>
+            <button type="button" class="quality-btn active" data-quality="balanced">Balanced</button>
+            <button type="button" class="quality-btn" data-quality="ultra">Ultra</button>
+          </div>
+        </div>
+
+        <div id="species-list" class="species-list"></div>
+      </aside>
+
+      <!-- Native Android / Touch Walk Mode Controls (shown only in Walk mode) -->
+      <div id="walk-touch-ui" class="walk-touch-ui hud-layer" hidden aria-label="Touch walk controls">
+        <div id="joystick-zone" class="joystick-zone" role="application" aria-label="Virtual movement joystick">
+          <div class="joystick-ring">
+            <div class="joystick-crosshair" aria-hidden="true"></div>
+            <div id="joystick-knob" class="joystick-knob"></div>
+          </div>
+        </div>
+
+        <div class="walk-actions">
+          <button type="button" id="walk-recenter-btn" class="walk-fab" title="Level horizon" aria-label="Level horizon">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <line x1="2" y1="12" x2="6" y2="12"></line>
+              <line x1="18" y1="12" x2="22" y2="12"></line>
+              <line x1="12" y1="2" x2="12" y2="6"></line>
+              <line x1="12" y1="18" x2="12" y2="22"></line>
+            </svg>
+          </button>
+          <button type="button" id="walk-jog-btn" class="walk-fab jog-btn" aria-pressed="false" aria-label="Toggle jog speed">
+            <span>Run</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom Camera Navigation Bar -->
+      <nav id="hud-bottom" class="hud-bottom hud-layer" aria-label="Camera navigation">
+        <div class="dock-inner">
+          <!-- Orbit Viewpoint Carousel: Left Arrow | Center Name | Right Arrow -->
+          <div id="orbit-carousel" class="orbit-carousel">
+            <button type="button" id="preset-prev-btn" class="carousel-arrow" aria-label="Previous viewpoint" title="Previous viewpoint (←)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+
+            <button type="button" id="preset-current-btn" class="carousel-label" title="Click to fly to current viewpoint">
+              <span id="preset-current-name" class="carousel-title">Top View</span>
+              <span id="preset-current-index" class="carousel-count">1 / 9</span>
+            </button>
+
+            <button type="button" id="preset-next-btn" class="carousel-arrow" aria-label="Next viewpoint" title="Next viewpoint (→)">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+            </button>
+          </div>
+
+          <div id="dock-sep" class="dock-sep" aria-hidden="true"></div>
+
+          <!-- Always-accessible Orbit / Walk Mode Switch -->
+          <div class="mode-switch" role="group" aria-label="Navigation mode">
+            <button type="button" id="mode-orbit-btn" class="mode-btn active" data-mode="orbit">Orbit</button>
+            <button type="button" id="mode-walk-btn" class="mode-btn" data-mode="walk">Walk</button>
+          </div>
+        </div>
+        <p id="controls-hint" class="controls-hint">
+          Drag to orbit · Use <kbd>←</kbd><kbd>→</kbd> arrows to switch views · <kbd>Space</kbd> Fly-In · <kbd>H</kbd> hide UI
+        </p>
+      </nav>
+
+      <!-- Interactive 3D Flower Design Showroom Modal -->
+      <div id="flower-gallery-modal" class="gallery-modal" role="dialog" aria-modal="true" aria-labelledby="gallery-flower-name" hidden>
+        <div class="gallery-card">
+          <div class="gallery-header">
+            <div>
+              <h2 id="gallery-flower-name">Royal Garden Rose</h2>
+              <p id="gallery-flower-latin" class="gallery-latin">Rosa hybrida</p>
+            </div>
+            <button type="button" id="gallery-close-btn" class="close-btn" aria-label="Close 3D flower gallery">×</button>
+          </div>
+
+          <div class="gallery-body">
+            <div class="gallery-stage">
+              <div id="gallery-canvas-wrap" class="gallery-canvas-wrap" role="img" aria-label="Interactive 3D flower close-up preview"></div>
+              <p class="gallery-hint">Drag to rotate 360° · Scroll/pinch to zoom</p>
+            </div>
+
+            <div class="gallery-info">
+              <span id="gallery-flower-zone" class="gallery-zone-pill">Royal Rose Parterre</span>
+              <p id="gallery-flower-desc" class="gallery-desc"></p>
+
+              <div class="gallery-swatch-block">
+                <span class="gallery-sub-label">Petal Color Variations</span>
+                <div id="gallery-swatches" class="gallery-swatches"></div>
+              </div>
+
+              <button type="button" id="gallery-jump-btn" class="cta-primary gallery-cta">
+                <span>View in Park →</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="gallery-species-tabs" class="gallery-tabs" role="tablist" aria-label="Select flower species"></div>
+        </div>
+      </div>
+
+      <!-- Subtle restore pill when HUD is hidden -->
+      <button type="button" id="hud-restore-btn" class="restore-btn" hidden aria-label="Show controls">
+        Show Controls (H)
+      </button>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
