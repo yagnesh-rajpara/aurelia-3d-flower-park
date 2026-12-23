@@ -20,6 +20,7 @@ import {
   createContactShadowTexture,
 } from './textures.js';
 import { createFlowerSpeciesLibrary, attachWindShader } from './flowerGeometries.js';
+import { createGroundMist, createLampHalos } from './atmosphere.js';
 import { attachRimLight } from './rimLight.js';
 import { attachBacklitGlow } from './translucency.js';
 import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
@@ -177,6 +178,8 @@ const LIGHTING_MOODS = {
     sunIntensity: 2.35,
     rimColor: 0x9fd4ff,
     rimIntensity: 0.55,
+    mistOpacity: 0.48,
+    haloStrength: 0,
     sunPos: [65, 84, 48],
     hemiSky: 0xd4edff,
     hemiGround: 0x4b7038,
@@ -201,6 +204,8 @@ const LIGHTING_MOODS = {
     sunIntensity: 2.85,
     rimColor: 0xffc35c,
     rimIntensity: 0.6,
+    mistOpacity: 0.36,
+    haloStrength: 0,
     sunPos: [96, 32, 50],
     hemiSky: 0xffdfba,
     hemiGround: 0x4c5d2e,
@@ -225,6 +230,8 @@ const LIGHTING_MOODS = {
     sunIntensity: 2.3,
     rimColor: 0xff8f7a,
     rimIntensity: 0.45,
+    mistOpacity: 0.52,
+    haloStrength: 0.45,
     sunPos: [-98, 22, -38],
     hemiSky: 0xffb3a7,
     hemiGround: 0x3f4030,
@@ -249,6 +256,8 @@ const LIGHTING_MOODS = {
     sunIntensity: 0.82,
     rimColor: 0x7f9dff,
     rimIntensity: 0.22,
+    mistOpacity: 0.55,
+    haloStrength: 0.8,
     sunPos: [-60, 58, 65],
     hemiSky: 0x4a6fa5,
     hemiGround: 0x1b2b1e,
@@ -408,6 +417,7 @@ export class FloraParkScene {
     this.flowerInstancedEntries = [];
     this.lanternBulbMats = [];
     this.lanternLights = [];
+    this.lanternPositions = [];
     this.clouds = [];
     this.cloudMat = null;
     this.particles = null;
@@ -445,6 +455,8 @@ export class FloraParkScene {
     this._buildAllFlowers();
     this._buildButterflies();
     this._buildFloatingParticles();
+
+    this._buildAtmosphere();
 
     batchStaticScenery(this.scene, {
       exclude: [...this.butterflies, ...this.clouds].map((o) => o.group),
@@ -2212,6 +2224,8 @@ export class FloraParkScene {
       const lGlobe = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), lanternBulbMat);
       lGlobe.position.set(0, archCenterY + 1.64, 0);
       group.add(lGlobe);
+      // The globe hangs on the gate's center line, so rotation does not move it
+      this.lanternPositions.push(new THREE.Vector3(x, lGlobe.position.y, z));
 
       // Exact torus-surface-wrapping woody vines (ZERO clipping through the marble arch!)
       const buildWrappedArchVine = (wrapPhase, turns, tubeR) => {
@@ -2393,6 +2407,7 @@ export class FloraParkScene {
 
         const globe = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), bulbMat);
         globe.position.set(x, 3.18, z);
+        this.lanternPositions.push(globe.position.clone());
         this.scene.add(globe);
 
         if (i % lightEvery === 0 && this.lanternLights.length < 8) {
@@ -2765,6 +2780,20 @@ export class FloraParkScene {
     this.scene.add(this.particles);
   }
 
+  _buildAtmosphere() {
+    this.groundMist = createGroundMist({
+      fogColor: this.scene.fog.color,
+      uTime: this.windUniforms.uTime,
+      lagoons: LAGOON_ARCS,
+    });
+    this.haloFogDensity = { value: this.scene.fog.density };
+    this.lampHalos = createLampHalos(this.lanternPositions, {
+      fogDensity: this.haloFogDensity,
+      uLinearOutput: this.skyUniforms.uLinearOutput,
+    });
+    this.scene.add(this.groundMist.group, this.lampHalos.mesh);
+  }
+
   setQuality(key) {
     const q = QUALITY_PRESETS[key];
     if (!q) return;
@@ -2782,6 +2811,7 @@ export class FloraParkScene {
       r.resolutionScale = q.reflectionScale;
     });
     if (this.particles) this.particles.visible = q.particlesVisible;
+    this.groundMist.group.visible = q.particlesVisible;
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
     if (this.fountainDroplets) this.fountainDroplets.visible = q.particlesVisible;
   }
@@ -2909,6 +2939,10 @@ export class FloraParkScene {
 
     this.scene.fog.color.setHex(mood.fogColor);
     this.scene.fog.density = mood.fogDensity;
+    this.groundMist.uniforms.uMistOpacity.value = mood.mistOpacity;
+    this.haloFogDensity.value = mood.fogDensity;
+    this.lampHalos.uniforms.uHaloStrength.value = mood.haloStrength;
+    this.lampHalos.mesh.visible = mood.haloStrength > 0;
 
     this.sunLight.color.setHex(mood.sunColor);
     this.sunLight.intensity = mood.sunIntensity;
