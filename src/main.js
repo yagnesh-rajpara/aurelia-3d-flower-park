@@ -326,6 +326,7 @@ document.querySelectorAll('.mood-btn').forEach((btn) => {
 });
 
 const flowerGallery = new FlowerDesignGallery({
+  onOpenChange: (isOpen) => parkScene?.setInputSuspended(isOpen),
   onJumpToZone: (speciesId) => {
     dismissHero();
     parkScene?.focusSpecies(speciesId);
@@ -360,8 +361,11 @@ hudRestoreBtn.addEventListener('click', () => toggleHud(false));
 // Keyboard shortcuts
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  if (flowerGallery.isOpen) return;
 
   if (e.code === 'Space') {
+    // Space must still activate a focused button
+    if (e.target.closest?.('button')) return;
     e.preventDefault();
     dismissHero();
     setActivePresetById('dive');
