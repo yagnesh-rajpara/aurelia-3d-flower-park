@@ -24,6 +24,7 @@ import { SelectiveBloom } from './bloom.js';
 import { createGlintUniforms, createWaterGlints } from './waterGlints.js';
 import { createGroundMist, createLampHalos } from './atmosphere.js';
 import { attachRimLight } from './rimLight.js';
+import { createSky } from './sky.js';
 import { Butterflies } from './butterflies.js';
 import { createFireflies } from './fireflies.js';
 import { HeroFlowers } from './heroFlowers.js';
@@ -201,8 +202,6 @@ const LIGHTING_MOODS = {
     particleColor: 0xfff8df,
     particleOpacity: 0.52,
     waterColor: 0x2e9aab,
-    cloudColor: 0xffffff,
-    cloudOpacity: 0.72,
   },
   golden: {
     label: 'Golden Hour',
@@ -231,8 +230,6 @@ const LIGHTING_MOODS = {
     particleColor: 0xffdf8e,
     particleOpacity: 0.75,
     waterColor: 0x2c8599,
-    cloudColor: 0xffebd2,
-    cloudOpacity: 0.68,
   },
   sunset: {
     label: 'Rose Sunset',
@@ -261,8 +258,6 @@ const LIGHTING_MOODS = {
     particleColor: 0xffc6b5,
     particleOpacity: 0.82,
     waterColor: 0x2d6482,
-    cloudColor: 0xffc0b5,
-    cloudOpacity: 0.62,
   },
   twilight: {
     label: 'Twilight Lanterns',
@@ -291,8 +286,6 @@ const LIGHTING_MOODS = {
     particleColor: 0xffe680,
     particleOpacity: 0.96,
     waterColor: 0x163954,
-    cloudColor: 0x3b4d78,
-    cloudOpacity: 0.35,
   },
 };
 
@@ -448,8 +441,6 @@ export class FloraParkScene {
     this.lanternBulbMats = [];
     this.lanternLights = [];
     this.lanternPositions = [];
-    this.clouds = [];
-    this.cloudMat = null;
     this.particles = null;
     this.particleBasePos = null;
     this.skyUniforms = null;
@@ -473,7 +464,6 @@ export class FloraParkScene {
     // Build the full detailed 3D world
     this._setupLights();
     this._buildSkyDome();
-    this._buildClouds();
     this._buildDistantHills();
     this._buildGroundAndPaths();
     this._buildLagoonsAndBridges();
@@ -491,7 +481,6 @@ export class FloraParkScene {
     this._buildFireflies();
 
     batchStaticScenery(this.scene, {
-      exclude: this.clouds.map((o) => o.group),
       keepMaterials: [...this.lanternBulbMats, this.fountainLensMat],
     });
 
@@ -574,93 +563,9 @@ export class FloraParkScene {
   }
 
   _buildSkyDome() {
-    this.skyUniforms = {
-      uZenithColor: { value: new THREE.Color(LIGHTING_MOODS.golden.zenith) },
-      uHorizonColor: { value: new THREE.Color(LIGHTING_MOODS.golden.horizon) },
-      uSunDir: { value: new THREE.Vector3(96, 32, 50).normalize() },
-      uSunColor: { value: new THREE.Color(LIGHTING_MOODS.golden.sunColor) },
-      uLinearOutput: { value: 0 },
-    };
-
-    const skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: this.skyUniforms,
-      vertexShader: `
-        varying vec3 vWorldPos;
-        void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uZenithColor;
-        uniform vec3 uHorizonColor;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform float uLinearOutput;
-        varying vec3 vWorldPos;
-
-        // The sky skips tone mapping, so ease values above the knee toward a ceiling instead of
-        // letting the sun and its halo clip. Darker sky colors are left unchanged.
-        // The ceiling stays just under white so the disc keeps its tint.
-        vec3 shoulder(vec3 c) {
-          const float KNEE = 0.75;
-          const float RANGE = 0.975 - KNEE;
-          vec3 over = max(c - KNEE, 0.0);
-          return min(c, vec3(KNEE)) + RANGE * (1.0 - exp(-over / (1.0 - KNEE)));
-        }
-
-        void main() {
-          vec3 dir = normalize(vWorldPos);
-          float h = clamp(dir.y, 0.0, 1.0);
-          vec3 col = mix(uHorizonColor, uZenithColor, pow(h, 0.56));
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float halo = pow(sunDot, 10.0) * 0.36;
-          float disc = smoothstep(0.9968, 0.9993, sunDot) * 1.45;
-          col = shoulder(col + uSunColor * (halo + disc));
-          // These are display colors; reflections are stored as linear light
-          col = mix(col, pow(col, vec3(2.2)), uLinearOutput);
-          gl_FragColor = vec4(col, 1.0);
-        }
-      `,
-    });
-
-    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(310, 32, 20), skyMat));
-  }
-
-  _buildClouds() {
-    this.cloudMat = new THREE.MeshBasicMaterial({
-      color: 0xffebd2,
-      transparent: true,
-      opacity: 0.68,
-      depthWrite: false,
-    });
-    const puffGeo = new THREE.IcosahedronGeometry(1, 1);
-
-    for (let i = 0; i < 14; i++) {
-      const group = new THREE.Group();
-      const angle = (i / 14) * Math.PI * 2 + 0.25;
-      const dist = 135 + (i % 3) * 40;
-      group.position.set(Math.cos(angle) * dist, 78 + (i % 4) * 12, Math.sin(angle) * dist);
-
-      const scale = 9 + (i % 3) * 4;
-      const blobs = [
-        [0, 0, 0, 1.15, 0.42, 0.8],
-        [-0.85, -0.1, 0.1, 0.85, 0.36, 0.7],
-        [0.9, -0.12, -0.08, 0.82, 0.35, 0.68],
-      ];
-      blobs.forEach(([x, y, z, sx, sy, sz]) => {
-        const m = new THREE.Mesh(puffGeo, this.cloudMat);
-        m.position.set(x * scale, y * scale, z * scale);
-        m.scale.set(sx * scale, sy * scale, sz * scale);
-        group.add(m);
-      });
-
-      this.scene.add(group);
-      this.clouds.push({ group, angle, dist, speed: 0.008 + (i % 4) * 0.003 });
-    }
+    this.sky = createSky(this.windUniforms.uTime);
+    this.skyUniforms = this.sky.uniforms;
+    this.scene.add(this.sky.mesh);
   }
 
   /**
@@ -3090,10 +2995,7 @@ export class FloraParkScene {
       this.fountainStreamUniforms.uHighlight.value.setHex(moodKey === 'golden' || moodKey === 'sunset' ? 0xfff8f0 : 0xf6fdff);
     }
 
-    if (this.cloudMat) {
-      this.cloudMat.color.setHex(mood.cloudColor);
-      this.cloudMat.opacity = mood.cloudOpacity;
-    }
+    this.sky.setMood(moodKey);
 
     const fireflyStrength = mood.fireflyStrength;
     this.fireflies.uniforms.uStrength.value = fireflyStrength;
@@ -3278,13 +3180,6 @@ export class FloraParkScene {
     }
     if (this.fountainMist && this.fountainMist.visible) {
       this.fountainMist.rotation.y = elapsed * 0.14;
-    }
-
-    // Lazy drifting clouds high above the horizon
-    for (const c of this.clouds) {
-      c.angle += c.speed * dt;
-      c.group.position.x = Math.cos(c.angle) * c.dist;
-      c.group.position.z = Math.sin(c.angle) * c.dist;
     }
 
     this.butterflies.update(dt, elapsed, this.camera);
