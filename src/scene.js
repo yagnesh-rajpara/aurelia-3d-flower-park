@@ -21,10 +21,12 @@ import {
 } from './textures.js';
 import { createFlowerSpeciesLibrary, attachWindShader } from './flowerGeometries.js';
 import { attachBacklitGlow } from './translucency.js';
+import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './waterReflection.js';
 import { batchStaticScenery } from './staticBatching.js';
 import {
   PARK_METRICS,
   LAGOON_ARCS,
+  isInsideLagoon,
   generateParkFlowers,
   CAMERA_PRESETS,
   SPECIES_VIEWPOINTS,
@@ -277,13 +279,19 @@ const FLOWER_CELL_SIZE = 30;
 // Walk mode keeps visitors just outside the fountain plinth (radius 5.75)
 const FOUNTAIN_WALK_RADIUS = 6.3;
 
+// Flowers this close to a lagoon show up in its reflection
+const LAGOON_SHORE_WIDTH = 5;
+
 const AERIAL_ORBIT_RADIUS = 14;
 const AERIAL_ORBIT_HEIGHT = 128;
 
+const LAGOON_WATER_HEIGHT = 0.042;
+const POOL_WATER_HEIGHT = 0.72;
+
 export const QUALITY_PRESETS = {
-  ultra: { label: 'Ultra', dprCap: 2.0, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
-  balanced: { label: 'Balanced', dprCap: 1.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
-  smooth: { label: 'Smooth', dprCap: 1.0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
+  ultra: { label: 'Ultra', dprCap: 2.0, reflectionScale: 0.75, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
+  balanced: { label: 'Balanced', dprCap: 1.5, reflectionScale: 0.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
+  smooth: { label: 'Smooth', dprCap: 1.0, reflectionScale: 0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
 };
 
 export class FloraParkScene {
@@ -364,12 +372,14 @@ export class FloraParkScene {
     this._tmpForward = new THREE.Vector3();
     this._tmpRight = new THREE.Vector3();
     this._tmpMove = new THREE.Vector3();
+    this._fogColor = new THREE.Color();
     this._tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
     // Animated references
     this.butterflies = [];
     this.waterMeshes = [];
     this.waterTex = null;
+    this.reflections = [];
     this.fountainJets = [];
     this.fountainMist = null;
     this.fountainJetTex = null;
@@ -485,6 +495,7 @@ export class FloraParkScene {
       uHorizonColor: { value: new THREE.Color(LIGHTING_MOODS.golden.horizon) },
       uSunDir: { value: new THREE.Vector3(96, 32, 50).normalize() },
       uSunColor: { value: new THREE.Color(LIGHTING_MOODS.golden.sunColor) },
+      uLinearOutput: { value: 0 },
     };
 
     const skyMat = new THREE.ShaderMaterial({
@@ -504,6 +515,7 @@ export class FloraParkScene {
         uniform vec3 uHorizonColor;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
+        uniform float uLinearOutput;
         varying vec3 vWorldPos;
         void main() {
           vec3 dir = normalize(vWorldPos);
@@ -513,6 +525,8 @@ export class FloraParkScene {
           float halo = pow(sunDot, 10.0) * 0.36;
           float disc = smoothstep(0.9968, 0.9993, sunDot) * 1.45;
           col += uSunColor * (halo + disc);
+          // These are display colors; reflections are stored as linear light
+          col = mix(col, pow(col, vec3(2.2)), uLinearOutput);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -796,6 +810,7 @@ export class FloraParkScene {
       roughness: 0.68,
     });
 
+    const lagoonSurfaces = [];
     LAGOON_ARCS.forEach((arc) => {
       const shape = new THREE.Shape();
       const segs = 40;
@@ -819,10 +834,11 @@ export class FloraParkScene {
 
       const water = new THREE.Mesh(new THREE.ShapeGeometry(shape), waterMat);
       water.rotation.x = -Math.PI / 2;
-      water.position.y = 0.042;
+      water.position.y = LAGOON_WATER_HEIGHT;
       water.receiveShadow = true;
       this.scene.add(water);
       this.waterMeshes.push(water);
+      lagoonSurfaces.push(water);
 
       // Shoreline boulders
       const rockGeo = new THREE.DodecahedronGeometry(0.62, 0);
@@ -882,6 +898,24 @@ export class FloraParkScene {
 
       this.scene.add(bridge);
     });
+
+    // Both lagoons lie at the same level, so they share one mirror image
+    const reflection = new PlanarReflection({
+      height: LAGOON_WATER_HEIGHT,
+      surfaces: lagoonSurfaces,
+      hideFromMirror: (hide) => this._hideFlowers(hide, (entry) => !entry.nearLagoon),
+    });
+    attachReflection(waterMat, reflection, this.windUniforms.uTime);
+    this.reflections.push(reflection);
+  }
+
+  _hideFlowers(hide, shouldHide) {
+    for (const entry of this.flowerInstancedEntries) {
+      if (!shouldHide(entry)) continue;
+      hide(entry.petalMesh);
+      hide(entry.centerMesh);
+      hide(entry.stemMesh);
+    }
   }
 
   _createWaterJetTexture() {
@@ -995,8 +1029,7 @@ export class FloraParkScene {
       uFoamColor: { value: new THREE.Color(0xeefaff) },
     };
 
-    const basinWaterMat = new THREE.ShaderMaterial({
-      uniforms: this.fountainWaterUniforms,
+    const basinWaterShader = {
       transparent: true,
       depthWrite: false,
       vertexShader: `
@@ -1017,6 +1050,10 @@ export class FloraParkScene {
         uniform vec3 uFoamColor;
         varying vec2 vUv;
         varying vec3 vWorldPos;
+
+        #ifdef USE_PLANAR_REFLECTION
+        ${REFLECTION_PARS_FRAGMENT}
+        #endif
 
         float wave(vec2 p, float t) {
           float w = sin(p.x * 5.2 + t * 2.1) * cos(p.y * 4.8 - t * 1.7);
@@ -1046,6 +1083,16 @@ export class FloraParkScene {
           vec3 baseCol = mix(uDeepColor, uShallowColor, smoothstep(0.05, 0.88, dist) * 0.72 + caust * 0.14);
           vec3 col = mix(baseCol, uSkyColor, clamp(fresnel * 0.72 + 0.12, 0.0, 0.85));
 
+          #ifdef USE_PLANAR_REFLECTION
+          vec3 mirrored = sampleReflection(vWorldPos, normal.xz * vec2(0.05, 0.08));
+          // This shader writes display colors directly, so convert the mirror image to match
+          #ifdef TONE_MAPPING
+          mirrored = toneMapping(mirrored);
+          #endif
+          mirrored = linearToOutputTexel(vec4(mirrored, 1.0)).rgb;
+          col = mix(col, mirrored, reflectionAmount(viewDir.y));
+          #endif
+
           // Subtle shimmering sunlit caustics + white splash foam crest at landing ring
           float sparkle = pow(max(caust * 0.5 + 0.5, 0.0), 6.0) * 0.28;
           float splashFoam = smoothstep(0.09, 0.0, abs(dist - 0.79)) * (0.45 + 0.35 * sin(uTime * 6.0 + local.x * 16.0));
@@ -1054,7 +1101,8 @@ export class FloraParkScene {
           gl_FragColor = vec4(col, mix(0.76, 0.94, fresnel * 0.5 + splashFoam * 0.35));
         }
       `,
-    });
+    };
+    const basinWaterMat = new THREE.ShaderMaterial({ ...basinWaterShader, uniforms: this.fountainWaterUniforms });
 
     // 1. Stepped circular marble plinth flush on the plaza
     const plinth = new THREE.Mesh(new THREE.CylinderGeometry(5.55, 5.75, 0.16, 64), marbleTrim);
@@ -1102,12 +1150,25 @@ export class FloraParkScene {
     poolFloor.receiveShadow = true;
     fountain.add(poolFloor);
 
-    const poolWater = new THREE.Mesh(new THREE.CircleGeometry(4.44, 56), basinWaterMat);
+    const poolWater = new THREE.Mesh(new THREE.CircleGeometry(4.44, 56));
     poolWater.rotation.x = -Math.PI / 2;
-    poolWater.position.y = 0.72;
+    poolWater.position.y = POOL_WATER_HEIGHT;
     poolWater.receiveShadow = true;
     fountain.add(poolWater);
     this.waterMeshes.push(poolWater);
+
+    const poolReflection = new PlanarReflection({
+      height: POOL_WATER_HEIGHT,
+      surfaces: [poolWater],
+      // The raised basin rim blocks every flower bed from the pool's point of view
+      hideFromMirror: (hide) => this._hideFlowers(hide, () => true),
+    });
+    poolWater.material = new THREE.ShaderMaterial({
+      ...basinWaterShader,
+      defines: { USE_PLANAR_REFLECTION: '' },
+      uniforms: { ...this.fountainWaterUniforms, ...poolReflection.uniforms },
+    });
+    this.reflections.push(poolReflection);
 
     // 3. Sculpted 3-tier central marble column & recessed bowls (LatheGeometry!)
     const columnProfile = [
@@ -2514,6 +2575,7 @@ export class FloraParkScene {
           centerMesh,
           stemMesh,
           heliotropism: heliotropismMap[spec.id] ?? 0,
+          nearLagoon: cellList.some((f) => isInsideLagoon(f.x, f.z, LAGOON_SHORE_WIDTH)),
         });
       }
 
@@ -2676,6 +2738,9 @@ export class FloraParkScene {
       this.sunLight.shadow.mapSize.set(q.shadowSize, q.shadowSize);
     }
     this.renderer.shadowMap.needsUpdate = true;
+    this.reflections.forEach((r) => {
+      r.resolutionScale = q.reflectionScale;
+    });
     if (this.particles) this.particles.visible = q.particlesVisible;
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
     if (this.fountainDroplets) this.fountainDroplets.visible = q.particlesVisible;
@@ -3156,6 +3221,20 @@ export class FloraParkScene {
       this.controls.update();
     }
 
+    this._renderFrame();
+  }
+
+  _renderFrame() {
+    // Fog and sky are authored as display colors, but mirror images hold linear light
+    const { fog } = this.scene;
+    this._fogColor.copy(fog.color);
+    fog.color.convertSRGBToLinear();
+    this.skyUniforms.uLinearOutput.value = 1;
+
+    this.reflections.forEach((r) => r.update(this.renderer, this.scene, this.camera));
+
+    fog.color.copy(this._fogColor);
+    this.skyUniforms.uLinearOutput.value = 0;
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -3169,6 +3248,7 @@ export class FloraParkScene {
     window.removeEventListener('pointerup', this._onPointerUp);
     if (this.envRenderTarget) this.envRenderTarget.dispose();
     this.pmrem.dispose();
+    this.reflections.forEach((r) => r.dispose());
     this.controls.dispose();
     this.renderer.dispose();
   }
