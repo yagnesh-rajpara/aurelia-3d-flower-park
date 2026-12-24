@@ -303,6 +303,9 @@ const sceneCallbacks = {
 
 try {
   parkScene = new FloraParkScene(sceneContainer, sceneCallbacks);
+  document.querySelectorAll('.quality-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.quality === parkScene.currentQuality);
+  });
 } catch (err) {
   showLoadError(err);
 }

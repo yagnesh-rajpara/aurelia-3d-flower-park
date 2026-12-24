@@ -1275,3 +1275,11 @@ body.theme-twilight .gallery-tab.active {
     height: clamp(160px, 100vh - 420px, 230px);
   }
 }
+
+/* Blurring the live park behind the controls is costly on phones */
+@media (pointer: coarse) {
+  * {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}

@@ -537,7 +537,7 @@ export function createFlowerSpeciesLibrary() {
       const budsInWhorl = w < 5 ? 5 : 4;
       for (let k = 0; k < budsInWhorl; k++) {
         const a = (k / budsInWhorl) * Math.PI * 2 + w * 0.68;
-        const bud = new THREE.SphereGeometry(0.048 * s, 6, 5);
+        const bud = new THREE.SphereGeometry(0.048 * s, 5, 3);
         petalParts.push(
           place(bud, {
             tx: Math.sin(a) * 0.046 * s,
@@ -548,7 +548,7 @@ export function createFlowerSpeciesLibrary() {
         );
       }
     }
-    const tipBud = place(new THREE.SphereGeometry(0.042, 6, 5), {
+    const tipBud = place(new THREE.SphereGeometry(0.042, 5, 3), {
       ty: h * 0.48 + tiers * 0.075,
       sy: 1.65,
     });

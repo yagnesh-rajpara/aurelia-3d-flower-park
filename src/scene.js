@@ -33,6 +33,7 @@ import { PlanarReflection, REFLECTION_PARS_FRAGMENT, attachReflection } from './
 import { attachTiledCausticFloor, attachLagoonBedCaustics, attachShallowClarity } from './caustics.js';
 import { batchStaticScenery } from './staticBatching.js';
 import { WalkCollision } from './walkCollision.js';
+import { createFlowerLod } from './flowerLod.js';
 import {
   PARK_METRICS,
   LAGOON_ARCS,
@@ -308,7 +309,7 @@ const PETAL_GLOW = {
 };
 
 // Flower beds are split into square cells so the GPU can skip those outside the view
-const FLOWER_CELL_SIZE = 30;
+const FLOWER_CELL_SIZE = 20;
 
 // Walk mode keeps visitors just outside the fountain plinth (radius 5.75)
 const FOUNTAIN_WALK_RADIUS = 6.3;
@@ -324,9 +325,9 @@ const LAGOON_BED_HEIGHT = 0.018;
 const POOL_WATER_HEIGHT = 0.72;
 
 export const QUALITY_PRESETS = {
-  ultra: { label: 'Ultra', heroRadius: 20, heroCount: 1600, dprCap: 2.0, reflectionScale: 0.75, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
-  balanced: { label: 'Balanced', heroRadius: 14, heroCount: 900, dprCap: 1.5, reflectionScale: 0.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
-  smooth: { label: 'Smooth', heroRadius: 8, heroCount: 300, dprCap: 1.0, reflectionScale: 0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
+  ultra: { label: 'Ultra', lodDistance: 60, pointLights: true, heroRadius: 20, heroCount: 1600, dprCap: 2.0, reflectionScale: 0.75, shadows: true, shadowSize: 2048, particlesVisible: true, windFactor: 1.0 },
+  balanced: { label: 'Balanced', lodDistance: 30, pointLights: true, heroRadius: 14, heroCount: 900, dprCap: 1.5, reflectionScale: 0.5, shadows: true, shadowSize: 1024, particlesVisible: true, windFactor: 1.0 },
+  smooth: { label: 'Smooth', lodDistance: 12, pointLights: false, heroRadius: 6, heroCount: 150, dprCap: 1.25, reflectionScale: 0, shadows: false, shadowSize: 512, particlesVisible: false, windFactor: 0.65 },
 };
 
 export class FloraParkScene {
@@ -491,14 +492,14 @@ export class FloraParkScene {
 
     const emissive = new Set([...this.lanternBulbMats, this.fountainLensMat]);
     const flowers = new Set([
-      ...this.flowerInstancedEntries.flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh]),
+      ...this.flowerInstancedEntries.flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh, ...e.lodMeshes]),
       ...this.heroFlowers.meshes,
       ...this.butterflies.meshes, // too small to hide a light
     ]);
     const lotus = new Set(
       this.flowerInstancedEntries
         .filter((e) => e.id === 'lotus')
-        .flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh])
+        .flatMap((e) => [e.petalMesh, e.centerMesh, e.stemMesh, ...e.lodMeshes])
     );
     this.bloom = new SelectiveBloom(this.renderer, this.scene, {
       isEmitter: (o) =>
@@ -512,6 +513,8 @@ export class FloraParkScene {
 
     // Apply initial lighting mood & bake sky reflection environment map
     this.setMood('golden');
+    // Phones and tablets start on the light preset; the guide can switch it
+    this.setQuality(window.matchMedia('(pointer: coarse)').matches ? 'smooth' : 'balanced');
     // Compile every shader now, so walking up to a hero flower never stalls a frame
     this.renderer.compile(this.scene, this.camera);
     this.heroFlowers.warmUp(() => this.renderer.render(this.scene, this.camera));
@@ -967,12 +970,25 @@ export class FloraParkScene {
     this.reflections.push(reflection);
   }
 
+  /** Draws full models for the beds near the camera and stand-ins for the rest. */
+  _updateFlowerDetail() {
+    const reach = QUALITY_PRESETS[this.currentQuality].lodDistance;
+    for (const entry of this.flowerInstancedEntries) {
+      const near = entry.extent.distanceToPoint(this.camera.position) < reach;
+      entry.petalMesh.visible = near;
+      entry.centerMesh.visible = near;
+      entry.stemMesh.visible = near;
+      for (const mesh of entry.lodMeshes) mesh.visible = !near;
+    }
+  }
+
   _hideFlowers(hide, shouldHide) {
     for (const entry of this.flowerInstancedEntries) {
       if (!shouldHide(entry)) continue;
       hide(entry.petalMesh);
       hide(entry.centerMesh);
       hide(entry.stemMesh);
+      entry.lodMeshes.forEach(hide);
     }
   }
 
@@ -2653,6 +2669,13 @@ export class FloraParkScene {
         lavender: 0.0,
         lotus: 0.0,
       };
+      const lod = createFlowerLod(spec);
+      const lodMaterial = (params) =>
+        attachWindShader(new THREE.MeshLambertMaterial(params), this.windUniforms, spec.wind);
+      const lodHeadMat = lodMaterial({ color: 0xd4d4d4 });
+      const lodStemMat = lodMaterial({ color: spec.stemColor, side: THREE.DoubleSide });
+      const lodSeedMat = lod.seeds && lodMaterial({ color: spec.centerColor });
+
       for (const cell of cells.values()) {
         const petalMesh = new THREE.InstancedMesh(spec.petals, petalMat, cell.length);
         const centerMesh = new THREE.InstancedMesh(spec.center, centerMat, cell.length);
@@ -2687,8 +2710,30 @@ export class FloraParkScene {
           this.scene.add(mesh);
         }
 
+        // Stand-ins share the instance data, so colors and sun-tracking stay in step
+        const lodMeshes = [
+          [lod.head, lodHeadMat, petalMesh.instanceColor],
+          [lod.stem, lodStemMat, null],
+          [lod.seeds, lodSeedMat, null],
+        ]
+          .filter(([geometry]) => geometry)
+          .map(([geometry, material, colors]) => {
+            const mesh = new THREE.InstancedMesh(geometry, material, cell.length);
+            mesh.instanceMatrix = petalMesh.instanceMatrix;
+            mesh.instanceColor = colors;
+            mesh.boundingSphere = bounds.clone();
+            mesh.visible = false;
+            this.scene.add(mesh);
+            return mesh;
+          });
+
+        const extent = new THREE.Box3();
+        cellList.forEach((f) => extent.expandByPoint(new THREE.Vector3(f.x, f.y + 0.7, f.z)));
+
         this.flowerInstancedEntries.push({
           id: spec.id,
+          extent,
+          lodMeshes,
           list: cellList,
           petalMesh,
           centerMesh,
@@ -2867,6 +2912,8 @@ export class FloraParkScene {
     if (this.particles) this.particles.visible = q.particlesVisible && this.currentMood !== 'twilight';
     this.bloom.enabled = q.particlesVisible;
     this.heroFlowers.setRange(q.heroRadius, q.heroCount);
+    // Every point light costs time on every pixel
+    for (const light of [...this.lanternLights, ...this.fountainGlowLights]) light.visible = q.pointLights;
     this.groundMist.group.visible = q.particlesVisible;
     this.fireflies.points.geometry.setDrawRange(0, q.particlesVisible ? Infinity : 300);
     if (this.fountainMist) this.fountainMist.visible = q.particlesVisible;
@@ -3365,6 +3412,7 @@ export class FloraParkScene {
   /** @param {boolean} [refreshAll] redraw the mirrors even if this frame would skip them */
   _renderFrame(refreshAll = false) {
     this.heroFlowers.update(this.camera);
+    this._updateFlowerDetail();
 
     // Redrawing the mirrors costs a second look at the park: every other frame is
     // enough while the camera moves, and every fourth while it rests
