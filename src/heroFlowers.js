@@ -6,6 +6,10 @@ const MAX_CAPACITY = 1600;
 const MOVE_STEP = 0.5;
 const TURN_STEP = 0.985; // cosine of the turn that triggers a new selection
 
+// The view is widened by this much, so a turn cannot show an edge before the next selection
+const VIEW_MARGIN = 12; // degrees, on every side
+const BODY = 1.2; // meters around a flower head, covering its size and MOVE_STEP
+
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 
 /**
@@ -32,6 +36,12 @@ export class HeroFlowers {
     this._matrix = new THREE.Matrix4();
     this._color = new THREE.Color();
     this._dirty = true;
+    this.cull = true;
+    this._aspect = 0;
+    this._wide = new THREE.PerspectiveCamera();
+    this._frustum = new THREE.Frustum();
+    this._viewProjection = new THREE.Matrix4();
+    this._sphere = new THREE.Sphere(new THREE.Vector3(), BODY);
 
     for (const id of new Set(entries.map((e) => e.id))) {
       const geometry = getHeroFlower(id);
@@ -87,6 +97,7 @@ export class HeroFlowers {
     camera.getWorldDirection(this._look);
     if (
       !this._dirty &&
+      camera.aspect === this._aspect &&
       camera.position.distanceToSquared(this._position) < MOVE_STEP * MOVE_STEP &&
       this._look.dot(this._forward) > TURN_STEP
     ) {
@@ -96,9 +107,12 @@ export class HeroFlowers {
     this._dirty = false;
     this._position.copy(camera.position);
     this._forward.copy(this._look);
+    this._aimFrustum(camera);
 
     const touched = new Set();
     for (const { entry, index } of this._nearest()) {
+      // Out of view: the park model stays, and nobody can see the difference
+      if (this.cull && !this._inView(entry.list[index])) continue;
       const hero = this.species.get(entry.id);
       const slot = hero.petals.count;
       const matrix = new THREE.Matrix4();
@@ -125,6 +139,27 @@ export class HeroFlowers {
         attribute.needsUpdate = true;
       }
     }
+  }
+
+  _aimFrustum(camera) {
+    this._aspect = camera.aspect;
+    const margin = THREE.MathUtils.degToRad(VIEW_MARGIN);
+    const half = THREE.MathUtils.degToRad(camera.fov / 2);
+    const halfY = Math.min(1.4, half + margin);
+    const halfX = Math.min(1.4, Math.atan(Math.tan(half) * camera.aspect) + margin);
+    this._wide.fov = THREE.MathUtils.radToDeg(halfY * 2);
+    this._wide.aspect = Math.tan(halfX) / Math.tan(halfY);
+    this._wide.near = camera.near;
+    this._wide.far = camera.far;
+    this._wide.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    this._viewProjection.multiplyMatrices(this._wide.projectionMatrix, camera.matrixWorldInverse);
+    this._frustum.setFromProjectionMatrix(this._viewProjection);
+  }
+
+  _inView(f) {
+    this._sphere.center.set(f.x, f.y + 0.7 * f.scale, f.z);
+    return this._frustum.intersectsSphere(this._sphere);
   }
 
   _nearest() {
